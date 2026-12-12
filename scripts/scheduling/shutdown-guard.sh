@@ -70,7 +70,7 @@ check_hold() {
 
 query_adapter() {
   if [[ "$(id -u)" -eq 0 && "${AGENTIC_SKIP_USER_SWITCH:-0}" != "1" ]] && id "$AGENTIC_DEV_USER" >/dev/null 2>&1; then
-    runuser -u "$AGENTIC_DEV_USER" -- env AGENTIC_LIB_DIR="$AGENTIC_LIB_DIR" AGENTIC_ETC_DIR="$AGENTIC_ETC_DIR" "$1" "$2"
+    runuser -u "$AGENTIC_DEV_USER" -- env -u HOME -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS AGENTIC_LIB_DIR="$AGENTIC_LIB_DIR" AGENTIC_ETC_DIR="$AGENTIC_ETC_DIR" "$1" "$2"
   else "$1" "$2"; fi
 }
 

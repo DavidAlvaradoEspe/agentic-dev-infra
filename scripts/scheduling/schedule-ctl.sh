@@ -85,7 +85,7 @@ cmd_shutdown_now() {
   done
   if adapter="$(orchestrator_adapter_path "$ORCHESTRATOR" 2>/dev/null)"; then
     if [[ "$(id -u)" -eq 0 && "${AGENTIC_SKIP_USER_SWITCH:-0}" != "1" ]] && id "$AGENTIC_DEV_USER" >/dev/null 2>&1; then
-      runuser -u "$AGENTIC_DEV_USER" -- env AGENTIC_LIB_DIR="$AGENTIC_LIB_DIR" AGENTIC_ETC_DIR="$AGENTIC_ETC_DIR" "$adapter" stop || true
+      runuser -u "$AGENTIC_DEV_USER" -- env -u HOME -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS AGENTIC_LIB_DIR="$AGENTIC_LIB_DIR" AGENTIC_ETC_DIR="$AGENTIC_ETC_DIR" "$adapter" stop || true
     else "$adapter" stop || true; fi
   fi
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
