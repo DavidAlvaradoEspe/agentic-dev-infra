@@ -15,8 +15,8 @@ usage() { printf '%s\n' 'Usage: agentic-schedule <apply|configure|enable|disable
 
 write_schedule_env() {
   mkdir -p "$AGENTIC_ETC_DIR"
-  printf 'SCHEDULE_ENABLED=%s\nSTART_TIME=%s\nSTOP_TIME=%s\nSCHEDULE_TIMEZONE=%s\nSCHEDULE_DAYS=%s\nGRACEFUL_SHUTDOWN_ENABLED=%s\nSHUTDOWN_RETRY_MINUTES=%s\nSHUTDOWN_IDLE_MINUTES=%s\n' \
-    "$SCHEDULE_ENABLED" "$START_TIME" "$STOP_TIME" "$SCHEDULE_TIMEZONE" "$SCHEDULE_DAYS" "$GRACEFUL_SHUTDOWN_ENABLED" "$SHUTDOWN_RETRY_MINUTES" "$SHUTDOWN_IDLE_MINUTES" >"$SCHEDULE_FILE"
+  printf 'SCHEDULE_ENABLED=%s\nSTART_TIME=%s\nSTOP_TIME=%s\nSCHEDULE_TIMEZONE=%s\nSCHEDULE_DAYS=%s\nGRACEFUL_SHUTDOWN_ENABLED=%s\nALLOW_BEST_EFFORT_NO_DRAIN=%s\nSHUTDOWN_RETRY_MINUTES=%s\nSHUTDOWN_IDLE_MINUTES=%s\n' \
+    "$SCHEDULE_ENABLED" "$START_TIME" "$STOP_TIME" "$SCHEDULE_TIMEZONE" "$SCHEDULE_DAYS" "$GRACEFUL_SHUTDOWN_ENABLED" "$ALLOW_BEST_EFFORT_NO_DRAIN" "$SHUTDOWN_RETRY_MINUTES" "$SHUTDOWN_IDLE_MINUTES" >"$SCHEDULE_FILE"
   chmod 0644 "$SCHEDULE_FILE"
 }
 
@@ -53,6 +53,7 @@ cmd_configure() {
       --retry-minutes) validate_int retry-minutes "$2" 60; SHUTDOWN_RETRY_MINUTES="$2"; shift 2 ;;
       --idle-minutes) validate_int idle-minutes "$2" 240; SHUTDOWN_IDLE_MINUTES="$2"; shift 2 ;;
       --graceful-shutdown) [[ "$2" == "true" || "$2" == "false" ]] || { log_err "Use true|false."; return 1; }; GRACEFUL_SHUTDOWN_ENABLED="$2"; shift 2 ;;
+      --allow-best-effort-no-drain) [[ "$2" == "true" || "$2" == "false" ]] || { log_err "Use true|false."; return 1; }; ALLOW_BEST_EFFORT_NO_DRAIN="$2"; shift 2 ;;
       *) log_err "Unknown option: '$1'"; return 1 ;;
     esac
   done
@@ -100,7 +101,7 @@ cmd_shutdown_now() {
 
 cmd_status() {
   printf 'Startup schedule:   %s (%s-%s %s, %s)\n' "$SCHEDULE_ENABLED" "$START_TIME" "$STOP_TIME" "$SCHEDULE_TIMEZONE" "$SCHEDULE_DAYS"
-  printf 'Graceful shutdown:  %s (retry=%sm, idle=%sm)\n' "$GRACEFUL_SHUTDOWN_ENABLED" "$SHUTDOWN_RETRY_MINUTES" "$SHUTDOWN_IDLE_MINUTES"
+  printf 'Graceful shutdown:  %s (best_effort_no_drain=%s, retry=%sm, idle=%sm)\n' "$GRACEFUL_SHUTDOWN_ENABLED" "$ALLOW_BEST_EFFORT_NO_DRAIN" "$SHUTDOWN_RETRY_MINUTES" "$SHUTDOWN_IDLE_MINUTES"
   printf 'Orchestrator:       %s\n' "$ORCHESTRATOR"
   printf 'Shutdown hold:      %s\n' "$(cat "$HOLD_FILE" 2>/dev/null || echo none)"
   if [[ "${AGENTIC_SKIP_SYSTEMCTL:-0}" != "1" ]] && command -v systemctl >/dev/null 2>&1; then

@@ -116,4 +116,28 @@ EOF
 assert_eq "5.3.0" "$("${AGENTIC_USER_BIN_DIR}/gentle-shell" --version)" "Rollback dispatches to inactive validated adapter gentle-shell"
 assert_eq "alt-orchestrator" "$("${AGENTIC_LIB_DIR}/agentic-ctl" orchestrator show)" "Inactive adapter rollback preserves active orchestrator selection"
 
+# 6. Verify gentle-shell-server list --json activity inspection (idle, working, blocked, malformed).
+printf 'ENABLE_GENTLE_SHELL_SERVER=true\n' >"${AGENTIC_USER_CONFIG_DIR}/components.override.env"
+cat >"${AGENTIC_USER_BIN_DIR}/gentle-shell-server" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "list" && "${2:-}" == "--json" ]]; then
+  cat "${AGENTIC_STATE_DIR}/mock-gs-server.json"
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "${AGENTIC_USER_BIN_DIR}/gentle-shell-server"
+printf '[{"id":"1","state":"idle","title":"t","cwd":"/tmp"}]\n' >"${AGENTIC_STATE_DIR}/mock-gs-server.json"
+act="$(env -u AGENTIC_MOCK_RPC_PROCS "${AGENTIC_LIB_DIR}/orchestrators/gentle-shell/adapter.sh" activity)"
+assert_eq "idle" "$(printf '%s' "$act" | jq -r '.status')" "gentle-shell-server idle session reports idle"
+printf '[{"id":"1","state":"working","title":"t","cwd":"/tmp"}]\n' >"${AGENTIC_STATE_DIR}/mock-gs-server.json"
+act="$(env -u AGENTIC_MOCK_RPC_PROCS "${AGENTIC_LIB_DIR}/orchestrators/gentle-shell/adapter.sh" activity)"
+assert_eq "active" "$(printf '%s' "$act" | jq -r '.status')" "gentle-shell-server working session reports active"
+printf '[{"id":"1","state":"blocked","title":"t","cwd":"/tmp"}]\n' >"${AGENTIC_STATE_DIR}/mock-gs-server.json"
+act="$(env -u AGENTIC_MOCK_RPC_PROCS "${AGENTIC_LIB_DIR}/orchestrators/gentle-shell/adapter.sh" activity)"
+assert_eq "1" "$(printf '%s' "$act" | jq -r '.pending_approvals')" "gentle-shell-server blocked session increments pending_approvals"
+printf 'not-json' >"${AGENTIC_STATE_DIR}/mock-gs-server.json"
+act="$(env -u AGENTIC_MOCK_RPC_PROCS "${AGENTIC_LIB_DIR}/orchestrators/gentle-shell/adapter.sh" activity)"
+assert_eq "unknown" "$(printf '%s' "$act" | jq -r '.status')" "Malformed gentle-shell-server JSON fails closed to unknown"
+
 finish_suite

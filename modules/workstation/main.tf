@@ -104,39 +104,30 @@ locals {
       [
         {
           path        = "/usr/local/bin/agentic-bootstrap-host"
-          owner       = "root:root"
           permissions = "0755"
           content     = file("${path.module}/scripts/bootstrap-host.sh")
         },
         {
           path        = "/usr/local/bin/agentic-install-tools"
-          owner       = "root:root"
           permissions = "0755"
           content     = file("${path.module}/scripts/install-tools.sh")
         },
         {
-          path        = "/etc/agentic/schedule.env"
-          owner       = "root:root"
-          permissions = "0644"
-          content     = local.schedule_env
+          path    = "/etc/agentic/schedule.env"
+          content = local.schedule_env
         },
         {
-          path        = "/etc/agentic/orchestrator.env"
-          owner       = "root:root"
-          permissions = "0644"
-          content     = local.orchestrator_env
+          path    = "/etc/agentic/orchestrator.env"
+          content = local.orchestrator_env
         },
         {
-          path        = "/etc/agentic/components.env"
-          owner       = "root:root"
-          permissions = "0644"
-          content     = local.components_env
+          path    = "/etc/agentic/components.env"
+          content = local.components_env
         }
       ],
       [
         for rel in local.script_files : {
           path        = "/usr/local/lib/agentic/${rel}"
-          owner       = "root:root"
           permissions = endswith(rel, ".env") ? "0644" : "0755"
           content     = file("${local.scripts_root}/${rel}")
         }

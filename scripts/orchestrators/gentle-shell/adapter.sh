@@ -2,7 +2,6 @@
 set -euo pipefail
 umask 077
 
-# Gentle Shell orchestrator adapter (agentic-dev-infra lifecycle contract).
 export AGENTIC_LIB_DIR="${AGENTIC_LIB_DIR:-/usr/local/lib/agentic}"
 # shellcheck source=scripts/lib/common.sh
 source "${AGENTIC_LIB_DIR}/lib/common.sh"
@@ -84,7 +83,7 @@ cmd_uninstall() {
   cleanup_skill_links "$(active_agent_dir)/skills"
   rm -f "${AGENTIC_USER_BIN_DIR}/gentle-shell-server"
   npm_remove_pkg "gentle-pi"
-  log_info "Uninstalled Gentle Shell binaries; preserved ~/.gentle-shell, ~/.pi, repos, credentials, and Engram."
+  log_info "Uninstalled Gentle Shell; preserved user data."
 }
 
 cmd_start() {
@@ -93,7 +92,7 @@ cmd_start() {
   if systemctl --user cat gentle-shell-server.service >/dev/null 2>&1; then
     systemctl --user start gentle-shell-server.service
   else
-    log_warn "ENABLE_GENTLE_SHELL_SERVER=true but gentle-shell-server.service is not installed; run 'gentle-shell-server install --tailnet --web'."
+    log_warn "gentle-shell-server.service missing; run 'gentle-shell-server install --tailnet --web'."
   fi
 }
 
@@ -156,6 +155,15 @@ cmd_activity() {
   if [[ -n "${AGENTIC_MOCK_RPC_PROCS:-}" ]]; then
     background_jobs=$((background_jobs + AGENTIC_MOCK_RPC_PROCS))
     [[ "$AGENTIC_MOCK_RPC_PROCS" -gt 0 ]] && reasons+=("rpc processes active (${AGENTIC_MOCK_RPC_PROCS})")
+  elif is_enabled "ENABLE_GENTLE_SHELL_SERVER"; then
+    local sj="" sc="" sa=0 sb=0 su=0
+    if command -v gentle-shell-server >/dev/null 2>&1 && sj="$(gentle-shell-server list --json 2>/dev/null)" &&
+       sc="$(printf '%s' "$sj" | jq -r 'if type!="array" then error else map(.state//""|ascii_downcase)|[(map(select(IN("working","running")))|length),(map(select(IN("blocked","needs_you","waiting")))|length),(map(select(IN("idle","working","running","blocked","needs_you","waiting")|not))|length)]|@tsv end' 2>/dev/null)"; then
+      IFS=$'\t' read -r sa sb su <<<"$sc"
+      [[ "$sa" -gt 0 ]] && { active_sessions=$((active_sessions + sa)); reasons+=("server working (${sa})"); }
+      [[ "$sb" -gt 0 ]] && { pending_approvals=$((pending_approvals + sb)); reasons+=("server blocked (${sb})"); }
+      [[ "$su" -gt 0 ]] && { status="unknown"; reasons+=("unknown server state (${su})"); }
+    else status="unknown"; reasons+=("gentle-shell-server list failed"); fi
   elif command -v pgrep >/dev/null 2>&1; then
     local rpc_out="" rpc_rc=0 rpc_c=0
     rpc_out="$(pgrep -u "$AGENTIC_DEV_USER" -f 'gentle-shell.*--mode[[:space:]]+rpc' 2>/dev/null)" || rpc_rc=$?
@@ -174,7 +182,7 @@ cmd_activity() {
   if [[ "$status" != "unknown" && $((active_sessions + subagents + background_jobs + queued_tasks + pending_approvals + active_reviews)) -gt 0 ]]; then
     status="active"
   fi
-  reasons+=("upstream gentle-shell lacks authoritative RPC/subagent/queue/approval API and task admission control")
+  reasons+=("lacks authoritative RPC/subagent/queue API and drain")
 
   jq -n --arg ts "$now_iso" --arg st "$status" \
     --argjson as "$active_sessions" --argjson sa "$subagents" --argjson bg "$background_jobs" \
@@ -192,7 +200,7 @@ case "${1:-}" in
   stop) cmd_stop ;;
   health) cmd_health ;;
   activity) cmd_activity ;;
-  drain) log_warn "Gentle Shell lacks task admission control (drain); failing closed."; exit 2 ;;
+  drain) log_warn "drain unsupported; failing closed."; exit 2 ;;
   resume) exit 0 ;;
-  *) log_err "Usage: $0 <metadata|install|update|uninstall|configure|start|stop|health|activity|drain|resume>"; exit 1 ;;
+  *) log_err "Unknown cmd '${1:-}'"; exit 1 ;;
 esac

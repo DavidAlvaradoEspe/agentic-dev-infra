@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Shared helpers for agentic-dev-infra lifecycle scripts.
 
 HOME="${HOME:-$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6 || true)}"
 HOME="${HOME:-/root}"
@@ -18,7 +17,6 @@ log_info() { printf '[agentic] %s\n' "$*"; }
 log_warn() { printf '[agentic] WARN: %s\n' "$*" >&2; }
 log_err() { printf '[agentic] ERROR: %s\n' "$*" >&2; }
 
-# Safely parse KEY=VALUE files without executing shell code.
 load_env_file() {
   local file="$1" allow_re="${2:-^[A-Z][A-Z0-9_]*$}" line key val
   [[ -r "$file" ]] || return 0
@@ -36,8 +34,9 @@ load_env_file() {
 }
 
 load_agentic_config() {
-  local sys_vk='^(NODE_VERSION|NODE_SHA256|PI_VERSION|GENTLE_SHELL_VERSION|GENTLE_SHELL_MODE|GENTLE_SHELL_SERVER_VERSION|GENTLE_SHELL_SERVER_SHA256|ENGRAM_VERSION|ENGRAM_SHA256|CODEX_VERSION|CODERABBIT_CLI_VERSION|CODERABBIT_CLI_INSTALL_DIR|CODERABBIT_INSTALLER_SHA256|CODERABBIT_SKILLS_REPO|CODERABBIT_SKILLS_REF|ENABLE_[A-Z0-9_]+)$'
-  local usr_vk='^(NODE_VERSION|NODE_SHA256|PI_VERSION|GENTLE_SHELL_VERSION|GENTLE_SHELL_MODE|GENTLE_SHELL_SERVER_VERSION|GENTLE_SHELL_SERVER_SHA256|ENGRAM_VERSION|ENGRAM_SHA256|CODEX_VERSION|CODERABBIT_SKILLS_REPO|CODERABBIT_SKILLS_REF|ENABLE_[A-Z0-9_]+)$'
+  local base_vk='NODE_VERSION|NODE_SHA256|PI_VERSION|GENTLE_SHELL_VERSION|GENTLE_SHELL_MODE|GENTLE_SHELL_SERVER_VERSION|GENTLE_SHELL_SERVER_SHA256|ENGRAM_VERSION|ENGRAM_SHA256|CODEX_VERSION|CODERABBIT_SKILLS_REPO|CODERABBIT_SKILLS_REF|ENABLE_[A-Z0-9_]+'
+  local sys_vk="^(${base_vk}|CODERABBIT_CLI_VERSION|CODERABBIT_CLI_INSTALL_DIR|CODERABBIT_INSTALLER_SHA256)$"
+  local usr_vk="^(${base_vk})$"
   local f
   for f in "${AGENTIC_LIB_DIR}/versions.env" "${AGENTIC_ETC_DIR}/versions.env" "${AGENTIC_ETC_DIR}/components.env"; do
     load_env_file "$f" "$sys_vk"
@@ -56,11 +55,12 @@ load_agentic_config() {
 load_schedule_config() {
   SCHEDULE_ENABLED="true"; START_TIME="09:00"; STOP_TIME="00:00"
   SCHEDULE_TIMEZONE="America/Guayaquil"; SCHEDULE_DAYS="MON,TUE,WED,THU,FRI,SAT,SUN"
-  GRACEFUL_SHUTDOWN_ENABLED="false"; SHUTDOWN_RETRY_MINUTES="5"; SHUTDOWN_IDLE_MINUTES="10"
+  GRACEFUL_SHUTDOWN_ENABLED="false"; ALLOW_BEST_EFFORT_NO_DRAIN="false"
+  SHUTDOWN_RETRY_MINUTES="5"; SHUTDOWN_IDLE_MINUTES="10"
   load_env_file "${AGENTIC_ETC_DIR}/schedule.env" \
-    '^(SCHEDULE_ENABLED|START_TIME|STOP_TIME|SCHEDULE_TIMEZONE|SCHEDULE_DAYS|GRACEFUL_SHUTDOWN_ENABLED|SHUTDOWN_RETRY_MINUTES|SHUTDOWN_IDLE_MINUTES)$'
+    '^(SCHEDULE_ENABLED|START_TIME|STOP_TIME|SCHEDULE_TIMEZONE|SCHEDULE_DAYS|GRACEFUL_SHUTDOWN_ENABLED|ALLOW_BEST_EFFORT_NO_DRAIN|SHUTDOWN_RETRY_MINUTES|SHUTDOWN_IDLE_MINUTES)$'
   export SCHEDULE_ENABLED START_TIME STOP_TIME SCHEDULE_TIMEZONE SCHEDULE_DAYS \
-    GRACEFUL_SHUTDOWN_ENABLED SHUTDOWN_RETRY_MINUTES SHUTDOWN_IDLE_MINUTES
+    GRACEFUL_SHUTDOWN_ENABLED ALLOW_BEST_EFFORT_NO_DRAIN SHUTDOWN_RETRY_MINUTES SHUTDOWN_IDLE_MINUTES
 }
 
 require_user() {
@@ -102,7 +102,7 @@ detect_active_coderabbit_reviews() {
     if [[ "$rc" -eq 0 && -n "$out" ]]; then
       count="$(printf '%s\n' "$out" | wc -l | tr -d '[:space:]')"
     elif [[ "$rc" -gt 1 ]]; then
-      log_err "CodeRabbit process probe failed (pgrep exit ${rc}); failing closed."
+      log_err "pgrep failed (${rc}); failing closed."
       printf '1\n'; return 0
     fi
   fi
@@ -113,15 +113,15 @@ detect_active_coderabbit_reviews() {
 assert_no_active_workloads() {
   [[ "${1:-false}" == "true" ]] && { log_warn "Bypassing workload guard (--force)."; return 0; }
   local adapter activity status reviews
-  adapter="$(orchestrator_adapter_path "$ORCHESTRATOR" 2>/dev/null)" || { log_err "Adapter '${ORCHESTRATOR}' missing; refusing update (fail-closed)."; return 1; }
-  activity="$("$adapter" activity 2>/dev/null)" || { log_err "Cannot verify workloads; refusing update."; return 1; }
-  printf '%s' "$activity" | jq -e . >/dev/null 2>&1 || { log_err "Malformed activity JSON; refusing update."; return 1; }
+  adapter="$(orchestrator_adapter_path "$ORCHESTRATOR" 2>/dev/null)" || { log_err "Adapter '${ORCHESTRATOR}' missing (fail-closed)."; return 1; }
+  activity="$("$adapter" activity 2>/dev/null)" || { log_err "Workload check failed."; return 1; }
+  printf '%s' "$activity" | jq -e . >/dev/null 2>&1 || { log_err "Malformed activity JSON."; return 1; }
   status="$(printf '%s' "$activity" | jq -r '.status // "unknown"')"
   reviews="$(printf '%s' "$activity" | jq -r '.active_reviews // 0')"
   if [[ "$status" != "idle" || "$reviews" -gt 0 ]]; then
-    log_err "Active/unverified workloads (status=${status}, reviews=${reviews}); refusing update."; return 1
+    log_err "Active workloads (status=${status}, reviews=${reviews})."; return 1
   fi
-  detect_active_coderabbit_reviews >/dev/null && { log_err "Active CodeRabbit review; refusing update."; return 1; }
+  detect_active_coderabbit_reviews >/dev/null && { log_err "Active CodeRabbit review."; return 1; }
   return 0
 }
 

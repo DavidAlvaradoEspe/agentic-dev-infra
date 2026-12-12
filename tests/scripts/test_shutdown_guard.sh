@@ -160,4 +160,22 @@ if [[ -d /usr/share/zoneinfo ]]; then
   fi
 fi
 
+# 13. Explicit root opt-in ALLOW_BEST_EFFORT_NO_DRAIN=true allows 21:00 activity-aware stop
+# without drain while still postponing on active workloads and requiring 10m idle.
+"$SCHED" configure --stop 21:00 --graceful-shutdown true --allow-best-effort-no-drain true >/dev/null
+touch "${AGENTIC_STATE_DIR}/mock-safe-orch/drain_fail"
+rm -f "$POWEROFF_MARKER" "${AGENTIC_STATE_DIR}/shutdown-idle-since"
+T_9PM="$(date -u -d '2026-12-13T02:05:00Z' +%s)" # 21:05 America/Guayaquil
+write_activity "$T_9PM" "active" 1 0 0 0 0 0 false false
+out="$(AGENTIC_MOCK_NOW_EPOCH="$T_9PM" "$GUARD")"
+assert_contains "$out" "decision=postpone" "Best-effort mode still postpones when session is active"
+write_activity "$T_9PM" "idle" 0 0 0 0 0 0 false false
+out="$(AGENTIC_MOCK_NOW_EPOCH="$T_9PM" "$GUARD")"
+assert_contains "$out" "decision=wait" "Best-effort mode starts 10m idle timer at 21:05"
+T_9PM_10="$((T_9PM + 600))"
+write_activity "$T_9PM_10" "idle" 0 0 0 0 0 0 false false
+out="$(AGENTIC_MOCK_NOW_EPOCH="$T_9PM_10" "$GUARD")"
+assert_contains "$out" "decision=shutdown" "Best-effort mode stops EC2 after 10m consecutive idle"
+assert_file_exists "$POWEROFF_MARKER" "Best-effort mode triggers poweroff cleanly"
+
 finish_suite

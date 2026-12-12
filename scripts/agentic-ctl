@@ -57,7 +57,7 @@ select_components() {
 run_group() {
   local action="$1" target="${2:-user}" force="${3:-false}" comp evar
   if [[ "$target" == "all" && "${AGENTIC_SKIP_USER_CHECK:-0}" != "1" ]]; then
-    log_err "Run 'sudo agentic-ctl ${action} host' as root and 'agentic-ctl ${action} user' as '${AGENTIC_DEV_USER}'."
+    log_err "Use 'host' as root or 'user' as '${AGENTIC_DEV_USER}'."
     return 1
   fi
   [[ "$action" == "update" ]] && assert_no_active_workloads "$force"
@@ -89,7 +89,7 @@ cmd_rollback() {
     node | pi | engram | codex | coderabbit-cli | coderabbit-skills) ;;
     *)
       if ! adapter="$(orchestrator_adapter_path "$comp" 2>/dev/null)"; then
-        log_err "Rollback unsupported for APT/system component '${comp}'; use apt-get with explicit version."
+        log_err "Rollback unsupported for '${comp}'."
         return 1
       fi ;;
   esac
@@ -97,7 +97,7 @@ cmd_rollback() {
   if [[ -z "$ver" ]]; then
     ver="$(previous_component_version "$comp")" || { log_err "No previous version for '${comp}'."; return 1; }
   fi
-  log_info "Rolling back '${comp}' to '${ver}' (persistent data preserved)..."
+  log_info "Rolling back '${comp}' -> '${ver}'..."
   if [[ -n "$adapter" ]]; then
     AGENTIC_TARGET_VERSION="$ver" "$adapter" install
     "$adapter" configure
@@ -147,7 +147,7 @@ cmd_orchestrator() {
         mkdir -p "$AGENTIC_USER_CONFIG_DIR"; printf 'ORCHESTRATOR=%s\n' "$next" >"${AGENTIC_USER_CONFIG_DIR}/orchestrator.override.env"
       fi
       ORCHESTRATOR="$next"; export ORCHESTRATOR
-      log_info "Switched orchestrator to '${next}'; preserved previous data and shared repos."
+      log_info "Switched orchestrator -> '${next}'."
       "$adapter" metadata ;;
     install | update | uninstall | configure | start | stop | health | activity | drain | resume | metadata)
       local adapter force="false" arg
