@@ -35,7 +35,8 @@ ln -sfn /usr/local/lib/agentic/scheduling/shutdown-guard.sh /usr/local/bin/agent
 
 install -d -m 0700 -o developer -g developer \
   /home/developer/workspace /home/developer/workspace/repos /home/developer/workspace/worktrees \
-  /home/developer/.config/agentic /home/developer/.local/bin /home/developer/.local/share/agentic
+  /home/developer/.config /home/developer/.config/agentic \
+  /home/developer/.local /home/developer/.local/bin /home/developer/.local/share /home/developer/.local/share/agentic
 
 /usr/local/bin/agentic-ctl install host
 loginctl enable-linger developer
