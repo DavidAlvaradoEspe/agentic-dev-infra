@@ -39,45 +39,145 @@ flowchart LR
 
 ## Prerequisites
 
-- **Local machine:**
+- **Local machine (one-time install):**
   - [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
   - [Terraform](https://developer.hashicorp.com/terraform/install) `>= 1.10, < 2.0` *(or Docker to run `hashicorp/terraform:1.17.3`)*
-- **Accounts (authenticated interactively after boot—never stored in Terraform or Git):**
-  - AWS account with a short-lived federated session
-  - [Tailscale](https://tailscale.com/) account (desktop and mobile clients)
-  - Optional: ChatGPT subscription (for headless `codex login --device-auth`), GitHub account (`gh auth login`), and CodeRabbit account (`coderabbit auth login`)
+  - [Tailscale](https://tailscale.com/download) installed on your laptop (and optionally on iOS/Android)
+  - *(Windows quick install via `winget`: `winget install Hashicorp.Terraform Amazon.SessionManagerPlugin Tailscale.Tailscale`)*
+- **Accounts (authenticated interactively once after boot—never stored in Terraform or Git):**
+  - AWS account (for Free Tier accounts, set `instance_type = "m7i-flex.large"`—2 vCPU / 8 GiB RAM—since `t3a.large` is not Free-Tier eligible)
+  - [Tailscale](https://tailscale.com/) account (enable **MagicDNS** and **HTTPS Certificates** under DNS settings if you want the phone web UI)
+  - Optional: GitHub (`gh`), ChatGPT subscription (`codex` / Pi), and CodeRabbit (`coderabbit`)
 
-## Quick Start (Deploy to AWS)
+## End-to-End Setup (~15 Minutes, One Time)
 
-1. **Resolve the latest regional Canonical Ubuntu 24.04 x86-64 AMI ID:**
+Everything you configure in Steps 1–7 persists on encrypted EBS across daily stop/start cycles. After initial setup, you just open **Gentle Shell Desktop**, your **phone PWA**, or `ssh developer@agentic-dev` and start coding.
+
+### 1. Deploy the AWS Infrastructure (Local Terminal)
+
+1. Resolve the latest regional Canonical Ubuntu 24.04 x86-64 AMI ID:
    ```sh
    aws ssm get-parameter --region us-east-1 \
      --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id \
      --query Parameter.Value --output text
    ```
-2. **Create your local `terraform.tfvars` (gitignored):**
-   Copy [`terraform.tfvars.example`](terraform.tfvars.example) to `terraform.tfvars`, set `ubuntu_ami_id` and `alert_email`, and adjust `instance_type`, `root_volume_gib`, or schedule variables if needed.
-3. **Plan and apply:**
+2. Copy [`terraform.tfvars.example`](terraform.tfvars.example) to `terraform.tfvars` (gitignored) and fill in:
+   ```hcl
+   aws_region                 = "us-east-1"
+   ubuntu_ami_id              = "<ami-id-from-above>"
+   alert_email                = "you@example.com"
+   instance_type              = "m7i-flex.large" # Free-Tier eligible (2 vCPU, 8 GiB); or "t3a.large"
+   enable_gentle_shell_server = true             # Set true if using Gentle Shell Desktop / Phone PWA
+   ```
+3. Initialize, plan, and apply *(on Windows PowerShell, quote `"-out=workstation.tfplan"`)*:
    ```sh
    terraform init -input=false -lockfile=readonly
    terraform validate
-   terraform plan -out=workstation.tfplan
+   terraform plan "-out=workstation.tfplan"
    terraform apply workstation.tfplan
    terraform output -raw ssm_command
    ```
-4. **Enroll Tailscale (from Session Manager as `root`) and install developer tooling (as `developer`):**
+4. Confirm the **AWS SNS subscription email** sent to `alert_email`.
+
+### 2. Enroll Tailscale (AWS Session Manager as `root`)
+
+Open Session Manager using the `ssm_command` printed above *(paste one line at a time on Windows)*:
+
+```bash
+sudo cloud-init status --wait --long
+sudo agentic-ctl health host
+```
+
+All 5 host components (`git`, `gh`, `docker-host`, `tailscale`, `coderabbit-cli`) should print `OK`. Then join your tailnet:
+
+- **Personal workstation (required for Gentle Shell Desktop "Make host" + Phone PWA):**
+  ```bash
+  sudo tailscale up --ssh --hostname=agentic-dev
+  ```
+- **Team / SSH-only workstation (tagged node — see ACL policy in [docs/deployment.md](docs/deployment.md)):**
+  ```bash
+  sudo tailscale up --ssh --advertise-tags=tag:agentic-dev --hostname=agentic-dev
+  ```
+
+Open the printed Tailscale login link in your browser to approve the machine. You can then exit Session Manager (`exit`).
+
+### 3. Install Developer Tooling (Tailscale SSH as `developer`)
+
+From your laptop (with Tailscale connected):
+
+```sh
+ssh developer@agentic-dev
+```
+
+Inside the EC2 shell:
+
+```bash
+agentic-ctl install user
+grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' ~/.bashrc || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+export PATH="$HOME/.local/bin:$PATH"
+agentic-ctl health all
+```
+
+All 12 components (`git`, `gh`, `docker-host`, `tailscale`, `coderabbit-cli`, `node`, `pi`, `engram`, `codex`, `docker-rootless`, `coderabbit-skills`, `orchestrator`) should report `OK`.
+
+### 4. One-Time Tool Authentication (as `developer`)
+
+All credentials live under `/home/developer` on encrypted EBS and survive restarts:
+
+```bash
+# 1. GitHub CLI & Git identity
+gh auth login --git-protocol https --web
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
+
+# 2. OpenAI Codex CLI (ChatGPT subscription — no paid API key required)
+codex login --device-auth
+
+# 3. CodeRabbit CLI (paste the localhost callback URL back into the prompt when your browser redirects)
+coderabbit auth login --no-browser
+coderabbit auth status --agent
+```
+
+For **Pi / Gentle Shell** OAuth login (which redirects to `http://localhost:1455/auth/callback`), reconnect once with port `1455` forwarded so your local browser completes the callback automatically:
+
+```sh
+ssh -L 1455:127.0.0.1:1455 developer@agentic-dev
+```
+Then run `gentle-shell`, type `/login`, choose your provider, and exit (`Ctrl+C`) once authenticated.
+
+### 5. Optional: Gentle Shell Desktop App & Phone PWA
+
+1. **On EC2 (as `developer`):** install and start the user daemon:
    ```bash
-   # In Session Manager:
-   sudo cloud-init status --wait --long
-   sudo tailscale up --ssh --advertise-tags=tag:agentic-dev --hostname=agentic-dev
-
-   # Over Tailscale SSH from desktop or mobile:
-   ssh developer@agentic-dev
-   agentic-ctl install user
-   agentic-ctl health all
+   export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+   export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+   gentle-shell-server install --tailnet --web
+   gentle-shell-server status
    ```
+2. **In Gentle Shell Desktop (Windows / macOS / Linux):** open **Configuration → Remote access → Machines**, add `tailscale://agentic-dev:47471`, and click **Make host**.
+3. **For iPhone / Android web access:**
+   - As `developer` on EC2, run `gentle-shell-server phone-url` to print your private `tailscale serve` command and phone HTTPS URL.
+   - As `root` in **AWS Session Manager**, run the `sudo tailscale serve --bg ...` command it printed.
+   - Open the HTTPS URL on your phone (with Tailscale connected) and tap **Share → Add to Home Screen** to use it as a PWA.
 
-> See [docs/deployment.md](docs/deployment.md) for Tailscale ACL policies, Codex ChatGPT device-auth, headless CodeRabbit OAuth port-forwarding, optional `gentle-shell-server` setup, Git worktree concurrency, independent updates, rollback, and backup/recovery procedures.
+### 6. Optional: Enable Nightly Activity-Aware Auto-Stop
+
+Automatic shutdown defaults to **off** (`graceful_shutdown_enabled = false`) because Gentle Shell does not yet expose a `drain` admission-control API. If you run `gentle-shell-server` and want EC2 to stop automatically at night (e.g., `21:00 America/Guayaquil`) once all sessions and CodeRabbit reviews have been idle for 10 consecutive minutes, opt in explicitly via Session Manager as `root`:
+
+```bash
+sudo agentic-schedule configure --stop 21:00 --graceful-shutdown true --allow-best-effort-no-drain true
+sudo agentic-schedule status
+sudo agentic-schedule dry-run --ignore-window
+```
+
+### Daily Workflow (After One-Time Setup)
+
+- **From Desktop:** Open **Gentle Shell Desktop** (select `agentic-dev` under Workspaces) or run `ssh developer@agentic-dev`.
+- **From Phone:** Open your saved **Gentle Shell PWA** shortcut (with Tailscale ON) or connect over Tailscale SSH.
+- **Add or switch projects:** Clone repos into `~/workspace/repos/` (and create parallel Git worktrees in `~/workspace/worktrees/`), then start a new session pointing at that folder.
+- **Need to stay up past stop time?** Run `sudo agentic-schedule hold 120` in Session Manager (or `sudo agentic-schedule shutdown-now` to stop early).
+
+> See [docs/deployment.md](docs/deployment.md) for Tailscale ACL policies, Git worktree concurrency, independent updates, rollback, backup/recovery, and troubleshooting.
 
 ## How to Validate & Run Tests
 
@@ -92,7 +192,7 @@ terraform validate
 terraform test
 ```
 
-### 2. ShellCheck & Automated Behavioral Tests (79 tests)
+### 2. ShellCheck & Automated Behavioral Tests (86 tests)
 
 Runs on Linux/WSL/GitHub Actions Ubuntu 24.04 with mocked package managers and orchestrator adapters covering idempotency, version overrides, safe config parsing, active-workload update blocking, rollback, orchestrator switching, data preservation, and every fail-closed/race-condition path of the shutdown guard:
 
@@ -118,7 +218,7 @@ Static and mocked tests do not substitute for live cloud verification. After app
 
 ## Key Engineering & Security Decisions
 
-- **Fail-Closed Automatic Shutdown (Disabled by Default for Gentle Shell):** Upstream `gentle-shell.agent-status/v1` reports interactive top-level sessions, while `gentle-shell-server` does not currently expose an authoritative local status API covering all RPC sessions, subagents, queues, and remote approvals—nor a task admission-control (`drain`) mechanism. Rather than inventing APIs or risking mid-task stops, `graceful_shutdown_enabled` defaults to `false`, the Gentle Shell adapter explicitly reports `safe_for_auto_shutdown: false`, and `shutdown-guard.sh` fails closed until verified upstream support or a compliant orchestrator adapter is active.
+- **Fail-Closed Automatic Shutdown (Disabled by Default for Gentle Shell):** The Gentle Shell adapter inspects `gentle-shell.agent-status/v1` files, `gentle-shell-server list --json` (when enabled), and active `coderabbit`/`cr review` processes, but upstream Gentle Shell does not yet expose a task admission-control (`drain`) API. Accordingly, `graceful_shutdown_enabled` and `ALLOW_BEST_EFFORT_NO_DRAIN` both default to `false` and `shutdown-guard.sh` fails closed unless an operator explicitly opts into best-effort mode (`--allow-best-effort-no-drain true`) as `root` or switches to an adapter supporting `drain`.
 - **Start-Only EventBridge Scheduler IAM:** EventBridge Scheduler only holds `ec2:StartInstances` on the single workstation ARN (`aws:SourceAccount` + `aws:SourceArn` trust-pinned). `ec2:StopInstances` is omitted so the cloud scheduler can never unconditionally kill an active agent workload.
 - **No Unprivileged `tailscale --operator=developer`:** Tailscale remains root-managed from Session Manager so a compromised agent process running as `developer` cannot alter tailnet Serve/Funnel exposure.
 - **Safe Key-Value Config Parsing (No `source` on User Overrides):** All `.env` configuration files are parsed with an allowlisted `KEY=VALUE` reader that never executes shell substitutions; root-executed scripts ignore unprivileged user overrides.
@@ -146,7 +246,7 @@ Static and mocked tests do not substitute for live cloud verification. After app
 
 ```text
 .
-├── .github/workflows/terraform.yml   # CI: terraform fmt/validate/test, shellcheck, 79 bash tests
+├── .github/workflows/terraform.yml   # CI: terraform fmt/validate/test, shellcheck, 86 bash tests
 ├── main.tf                           # Root module wiring (network, workstation, operations)
 ├── variables.tf                      # Validated infra, scheduling, orchestrator, and tool variables
 ├── outputs.tf                        # Instance ID, SSM command, orchestrator, schedule, budget outputs
@@ -165,7 +265,7 @@ Static and mocked tests do not substitute for live cloud verification. After app
 │   └── scheduling/                   # Activity-aware shutdown guard & host schedule/override controls
 ├── tests/
 │   ├── validation.tftest.hcl         # Terraform 1.10+ mock-provider plan & validation tests (9 tests)
-│   └── scripts/                      # Behavioral test suites (lifecycle, orchestrator, shutdown guard — 79 tests)
+│   └── scripts/                      # Behavioral test suites (lifecycle, orchestrator, shutdown guard — 86 tests)
 └── docs/
     ├── architecture.md               # Layered architecture, security boundaries, data layout, limitations
     ├── deployment.md                 # Deployment, auth flows, remote access, updates, rollback, troubleshooting
