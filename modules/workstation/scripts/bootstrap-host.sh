@@ -11,7 +11,7 @@ systemctl mask --now ssh.socket ssh.service
 chmod 0700 /home/developer
 
 apt-get -o DPkg::Lock::Timeout=120 update
-apt-get -o DPkg::Lock::Timeout=120 install -y ca-certificates curl dbus-user-session git iptables jq tmux uidmap xz-utils
+apt-get -o DPkg::Lock::Timeout=120 install -y ca-certificates curl dbus-user-session git iptables jq tmux uidmap unzip xz-utils
 
 cat >/etc/systemd/system/agentic-imds.service <<'EOF'
 [Unit]
