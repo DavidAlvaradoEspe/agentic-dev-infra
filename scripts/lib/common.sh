@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Shared helpers for agentic-dev-infra lifecycle scripts.
 
+HOME="${HOME:-$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6 || true)}"
+HOME="${HOME:-/root}"
+export HOME
+
 AGENTIC_LIB_DIR="${AGENTIC_LIB_DIR:-/usr/local/lib/agentic}"
 AGENTIC_ETC_DIR="${AGENTIC_ETC_DIR:-/etc/agentic}"
 AGENTIC_STATE_DIR="${AGENTIC_STATE_DIR:-/var/lib/agentic}"
