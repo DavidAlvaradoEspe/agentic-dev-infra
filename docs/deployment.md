@@ -96,7 +96,7 @@ No graphical desktop environment is needed on EC2:
    ```bash
    agentic-ctl orchestrator install
    agentic-ctl orchestrator configure
-   gentle-shell-server install --tailnet --web
+   gentle-shell-server install --tailnet --tailnet-allow-identified --web
    systemctl --user daemon-reload
    systemctl --user enable --now gentle-shell-server.service
    gentle-shell-server status
