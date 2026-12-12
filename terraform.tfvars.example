@@ -1,0 +1,19 @@
+aws_region = "us-east-1"
+name       = "agentic-dev-infra"
+
+instance_type   = "t3a.large"
+root_volume_gib = 50
+credit_mode     = "standard"
+ubuntu_ami_id   = "ami-0123456789abcdef0" # Replace with the regional Canonical AMI ID.
+
+# Replace this address before applying.
+alert_email    = "you@example.com"
+monthly_budget = 35
+project_budget = false
+
+schedule = {
+  enabled  = false
+  timezone = "America/Guayaquil"
+  start    = "cron(0 8 ? * MON-FRI *)"
+  stop     = "cron(0 18 ? * MON-FRI *)"
+}
