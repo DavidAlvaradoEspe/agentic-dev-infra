@@ -9,8 +9,8 @@ printf '=== Suite: Orchestrator Contract, Selection, Switching & Gentle Shell In
 setup_sandbox
 trap teardown_sandbox EXIT
 
-# Mock npm for gentle-shell install/uninstall.
-cat >"${SANDBOX}/mockbin/npm" <<'EOF'
+# Mock npm inside AGENTIC_USER_BIN_DIR so it precedes /usr/local/bin/npm on CI runners.
+cat >"${AGENTIC_USER_BIN_DIR}/npm" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == "install" ]]; then
@@ -23,7 +23,7 @@ elif [[ "$1" == "uninstall" ]]; then
   rm -f "${AGENTIC_USER_BIN_DIR}/gentle-shell"
 fi
 EOF
-chmod +x "${SANDBOX}/mockbin/npm"
+chmod +x "${AGENTIC_USER_BIN_DIR}/npm"
 
 # 1. Verify Gentle Shell adapter metadata & fail-closed drain contract.
 meta="$("${AGENTIC_LIB_DIR}/agentic-ctl" orchestrator metadata)"

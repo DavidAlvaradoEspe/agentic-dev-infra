@@ -9,8 +9,8 @@ printf '=== Suite: Lifecycle, Version Pinning, Idempotency, Health & Rollback ==
 setup_sandbox
 trap teardown_sandbox EXIT
 
-# Mock npm that writes versioned stub binaries into $AGENTIC_USER_BIN_DIR and logs installs.
-cat >"${SANDBOX}/mockbin/npm" <<'EOF'
+# Mock npm inside AGENTIC_USER_BIN_DIR so it precedes /usr/local/bin/npm on CI runners.
+cat >"${AGENTIC_USER_BIN_DIR}/npm" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "$*" >>"${AGENTIC_STATE_DIR}/npm.log"
@@ -46,7 +46,7 @@ elif [[ "$1" == "uninstall" ]]; then
   esac
 fi
 EOF
-chmod +x "${SANDBOX}/mockbin/npm"
+chmod +x "${AGENTIC_USER_BIN_DIR}/npm"
 
 # 1. Version configuration & override precedence (and safe non-executing parser).
 parser_marker="${SANDBOX}/should-never-run"
