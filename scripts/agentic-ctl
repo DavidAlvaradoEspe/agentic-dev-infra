@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$(id -u)" -eq 0 ]] || umask 077
+
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+export AGENTIC_LIB_DIR="${AGENTIC_LIB_DIR:-$SCRIPT_DIR}"
+# shellcheck source=scripts/lib/common.sh
+source "${AGENTIC_LIB_DIR}/lib/common.sh"
+load_agentic_config
+
+HOST_COMPONENTS=(git gh docker-host tailscale coderabbit-cli)
+USER_COMPONENTS=(node pi engram codex docker-rootless coderabbit-skills)
+ALL_COMPONENTS=("${HOST_COMPONENTS[@]}" "${USER_COMPONENTS[@]}")
+
+usage() {
+  printf '%s\n' \
+    'Usage: agentic-ctl <install|update|remove|rollback|history|health|status|orchestrator|shutdown> [args]'
+}
+
+component_script() {
+  case "$1" in
+    docker-host | docker-rootless) printf '%s/components/docker.sh\n' "$AGENTIC_LIB_DIR" ;;
+    git | gh | tailscale | node | pi | engram | codex | coderabbit-cli | coderabbit-skills)
+      printf '%s/components/%s.sh\n' "$AGENTIC_LIB_DIR" "$1" ;;
+    *) log_err "Unknown component: '$1'."; return 1 ;;
+  esac
+}
+
+component_enable_var() {
+  case "$1" in
+    git) echo ENABLE_GIT ;; gh) echo ENABLE_GH ;; docker-host | docker-rootless) echo ENABLE_DOCKER ;;
+    tailscale) echo ENABLE_TAILSCALE ;; node) echo ENABLE_NODE ;; pi) echo ENABLE_PI ;;
+    engram) echo ENABLE_ENGRAM ;; codex) echo ENABLE_CODEX ;;
+    coderabbit-cli) echo ENABLE_CODERABBIT_CLI ;; coderabbit-skills) echo ENABLE_CODERABBIT_SKILLS ;;
+  esac
+}
+
+run_component() {
+  local comp="$1" action="$2"; shift 2
+  local script; script="$(component_script "$comp")"
+  case "$comp" in
+    docker-host) "$script" "$action" host "$@" ;;
+    docker-rootless) "$script" "$action" rootless "$@" ;;
+    *) "$script" "$action" "$@" ;;
+  esac
+}
+
+select_components() {
+  case "$1" in
+    host) printf '%s\n' "${HOST_COMPONENTS[@]}" ;;
+    user) printf '%s\n' "${USER_COMPONENTS[@]}" ;;
+    all) printf '%s\n' "${ALL_COMPONENTS[@]}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+run_group() {
+  local action="$1" target="${2:-user}" force="${3:-false}" comp evar
+  if [[ "$target" == "all" && "${AGENTIC_SKIP_USER_CHECK:-0}" != "1" ]]; then
+    log_err "Run 'sudo agentic-ctl ${action} host' as root and 'agentic-ctl ${action} user' as '${AGENTIC_DEV_USER}'."
+    return 1
+  fi
+  [[ "$action" == "update" ]] && assert_no_active_workloads "$force"
+  while IFS= read -r comp; do
+    evar="$(component_enable_var "$comp")"
+    if [[ "$target" =~ ^(host|user|all)$ && -n "$evar" ]] && ! is_enabled "$evar"; then
+      log_info "Skipping disabled '${comp}'."; continue
+    fi
+    run_component "$comp" "$action"
+  done < <(select_components "$target")
+  if [[ "$target" == "user" || "$target" == "all" ]]; then
+    local adapter; adapter="$(orchestrator_adapter_path "$ORCHESTRATOR")"
+    "$adapter" "$action"
+    "$adapter" configure
+  elif [[ "$target" == "coderabbit-skills" ]]; then
+    local adapter
+    if adapter="$(orchestrator_adapter_path "$ORCHESTRATOR" 2>/dev/null)"; then
+      "$adapter" configure
+    fi
+  fi
+}
+
+cmd_rollback() {
+  local comp="${1:?Component required}" ver="" force="false" arg adapter=""; shift
+  for arg in "$@"; do
+    if [[ "$arg" == "--force" ]]; then force="true"; elif [[ -z "$ver" ]]; then ver="$arg"; fi
+  done
+  case "$comp" in
+    node | pi | engram | codex | coderabbit-cli | coderabbit-skills) ;;
+    *)
+      if ! adapter="$(orchestrator_adapter_path "$comp" 2>/dev/null)"; then
+        log_err "Rollback unsupported for APT/system component '${comp}'; use apt-get with explicit version."
+        return 1
+      fi ;;
+  esac
+  assert_no_active_workloads "$force"
+  if [[ -z "$ver" ]]; then
+    ver="$(previous_component_version "$comp")" || { log_err "No previous version for '${comp}'."; return 1; }
+  fi
+  log_info "Rolling back '${comp}' to '${ver}' (persistent data preserved)..."
+  if [[ -n "$adapter" ]]; then
+    AGENTIC_TARGET_VERSION="$ver" "$adapter" install
+    "$adapter" configure
+  else
+    AGENTIC_TARGET_VERSION="$ver" run_component "$comp" install
+    if [[ "$comp" == "coderabbit-skills" ]] && adapter="$(orchestrator_adapter_path "$ORCHESTRATOR" 2>/dev/null)"; then
+      "$adapter" configure
+    fi
+  fi
+}
+
+cmd_health() {
+  local target="${1:-all}" rc=0 comp evar adapter
+  while IFS= read -r comp; do
+    evar="$(component_enable_var "$comp")"
+    if [[ "$target" =~ ^(all|host|user)$ && -n "$evar" ]] && ! is_enabled "$evar"; then
+      printf '%-20s DISABLED\n' "$comp"; continue
+    fi
+    if run_component "$comp" health; then printf '%-20s OK\n' "$comp"
+    else printf '%-20s UNHEALTHY\n' "$comp"; rc=1; fi
+  done < <(select_components "$target")
+  if [[ "$target" == "all" || "$target" == "user" ]]; then
+    if adapter="$(orchestrator_adapter_path "$ORCHESTRATOR" 2>/dev/null)" && "$adapter" health; then
+      printf '%-20s OK (%s)\n' "orchestrator" "$ORCHESTRATOR"
+    else
+      printf '%-20s UNHEALTHY (%s)\n' "orchestrator" "$ORCHESTRATOR"; rc=1
+    fi
+  fi
+  return "$rc"
+}
+
+cmd_orchestrator() {
+  local sub="${1:-show}"; shift || true
+  case "$sub" in
+    show) printf '%s\n' "$ORCHESTRATOR" ;;
+    list)
+      local d; for d in "${AGENTIC_LIB_DIR}/orchestrators"/*; do [[ -x "${d}/adapter.sh" ]] && basename "$d"; done ;;
+    use)
+      local next="${1:?Adapter name required}" adapter prev
+      adapter="$(orchestrator_adapter_path "$next")"
+      if [[ "$next" != "$ORCHESTRATOR" ]] && prev="$(orchestrator_adapter_path "$ORCHESTRATOR" 2>/dev/null)"; then
+        "$prev" stop || true
+      fi
+      if [[ "$(id -u)" -eq 0 ]]; then
+        mkdir -p "$AGENTIC_ETC_DIR"; printf 'ORCHESTRATOR=%s\n' "$next" >"${AGENTIC_ETC_DIR}/orchestrator.env"
+      else
+        mkdir -p "$AGENTIC_USER_CONFIG_DIR"; printf 'ORCHESTRATOR=%s\n' "$next" >"${AGENTIC_USER_CONFIG_DIR}/orchestrator.override.env"
+      fi
+      ORCHESTRATOR="$next"; export ORCHESTRATOR
+      log_info "Switched orchestrator to '${next}'; preserved previous data and shared repos."
+      "$adapter" metadata ;;
+    install | update | uninstall | configure | start | stop | health | activity | drain | resume | metadata)
+      local adapter force="false" arg
+      for arg in "$@"; do [[ "$arg" == "--force" ]] && force="true"; done
+      [[ "$sub" == "update" ]] && assert_no_active_workloads "$force"
+      adapter="$(orchestrator_adapter_path "$ORCHESTRATOR")"
+      "$adapter" "$sub" "$@" ;;
+    *) log_err "Unknown orchestrator subcommand: '${sub}'."; return 1 ;;
+  esac
+}
+
+cmd="${1:-}"; shift || true
+force="false"; target=""
+case "$cmd" in
+  install | update)
+    for arg in "$@"; do
+      if [[ "$arg" == "--force" ]]; then force="true"; elif [[ -z "$target" ]]; then target="$arg"; fi
+    done
+    run_group "$cmd" "${target:-user}" "$force" ;;
+  remove)
+    target="${1:?Component required}"; shift
+    for arg in "$@"; do [[ "$arg" == "--force" ]] && force="true"; done
+    assert_no_active_workloads "$force"
+    run_component "$target" remove ;;
+  rollback) cmd_rollback "$@" ;;
+  history) list_component_history "${1:?Component required}" ;;
+  health) cmd_health "${1:-all}" ;;
+  status) printf 'Orchestrator: %s\nWorkspace:    %s\n' "$ORCHESTRATOR" "$AGENTIC_WORKSPACE_DIR"; cmd_health all || true ;;
+  orchestrator) cmd_orchestrator "$@" ;;
+  shutdown)
+    sub="${1:-status}"; shift || true
+    case "$sub" in
+      check | dry-run) "${AGENTIC_LIB_DIR}/scheduling/shutdown-guard.sh" --dry-run "$@" ;;
+      run) "${AGENTIC_LIB_DIR}/scheduling/shutdown-guard.sh" "$@" ;;
+      now) "${AGENTIC_LIB_DIR}/scheduling/schedule-ctl.sh" shutdown-now "$@" ;;
+      status) "${AGENTIC_LIB_DIR}/scheduling/schedule-ctl.sh" status "$@" ;;
+      *) log_err "Unknown shutdown subcommand: '${sub}'."; exit 1 ;;
+    esac ;;
+  -h | --help | "") usage ;;
+  *) log_err "Unknown command: '${cmd}'."; usage; exit 1 ;;
+esac

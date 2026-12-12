@@ -5,6 +5,7 @@
 *.tfvars
 *.tfvars.json
 *.tfbackend
+.idea/
 crash.log
 crash.*.log
 override.tf

@@ -6,14 +6,25 @@ root_volume_gib = 50
 credit_mode     = "standard"
 ubuntu_ami_id   = "ami-0123456789abcdef0" # Replace with the regional Canonical AMI ID.
 
+# Orchestrator and developer tooling toggles.
+orchestrator               = "gentle-shell"
+enable_coderabbit_cli      = true
+enable_coderabbit_skills   = true
+enable_gentle_shell_server = false
+
+# Scheduling: EventBridge starts EC2; the host systemd guard handles activity-aware stops.
+# Automatic shutdown stays disabled by default until the active orchestrator adapter
+# passes full activity-detection and task admission-control safety validation.
+schedule_enabled          = true
+start_time                = "09:00"
+stop_time                 = "00:00"
+schedule_timezone         = "America/Guayaquil"
+schedule_days             = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+graceful_shutdown_enabled = false
+shutdown_retry_minutes    = 5
+shutdown_idle_minutes     = 10
+
 # Replace this address before applying.
 alert_email    = "you@example.com"
 monthly_budget = 35
 project_budget = false
-
-schedule = {
-  enabled  = false
-  timezone = "America/Guayaquil"
-  start    = "cron(0 8 ? * MON-FRI *)"
-  stop     = "cron(0 18 ? * MON-FRI *)"
-}

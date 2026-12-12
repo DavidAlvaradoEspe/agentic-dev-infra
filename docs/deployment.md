@@ -1,126 +1,249 @@
-# Deployment and operations
+# Deployment, Lifecycle, and Operations
 
-Run Terraform and the AWS CLI locally. Run the workstation commands in an EC2 session.
+Run Terraform and AWS CLI commands locally. Run host commands inside an AWS Systems Manager (SSM) session (for `root` administration) or a Tailscale SSH session (as `developer`).
 
-## 1. Configure AWS and Terraform
+## 1. Infrastructure Deployment
 
-Use a short-lived federated AWS session with permissions to create the stack and manage AWS Budgets. Install the AWS CLI v2 and Session Manager plugin. For routine administration, grant StartSession for this instance and the approved session document and restrict session resume and termination to the caller's own sessions. [AWS CLI federation](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html), [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html), [Session Manager IAM examples](https://docs.aws.amazon.com/systems-manager/latest/userguide/getting-started-restrict-access-examples.html)
+1. Copy [terraform.tfvars.example](../terraform.tfvars.example) to `terraform.tfvars` and set `alert_email` and a regional Canonical Ubuntu 24.04 x86-64 `ubuntu_ami_id`:
+   ```sh
+   aws ssm get-parameter --region us-east-1 \
+     --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id \
+     --query Parameter.Value --output text
+   ```
+2. Validate, plan, and apply (do not store credentials in `terraform.tfvars`, state, or cloud-init):
+   ```sh
+   terraform init -input=false -lockfile=readonly
+   terraform validate
+   terraform plan -out=workstation.tfplan
+   terraform show workstation.tfplan
+   terraform apply workstation.tfplan
+   terraform output -raw ssm_command
+   ```
+3. Confirm the SNS subscription email, then connect via Session Manager and verify first-boot completion:
+   ```bash
+   sudo cloud-init status --wait --long
+   test -f /var/lib/agentic-dev-infra/host-ready
+   sudo systemctl is-active tailscaled agentic-imds
+   sudo agentic-ctl health host
+   ```
 
-Copy terraform.tfvars.example to terraform.tfvars. Set alert_email to a mailbox you control and leave scheduling disabled for the smoke test. The default budget covers account-wide spending. For a stack-tagged budget, activate the user-defined Project cost allocation tag in AWS Billing before setting project_budget to true. Untagged charges can fall outside the tag filter. [Cost allocation tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html)
+## 2. Authentication Procedures
 
-Set ubuntu_ami_id to a Canonical Ubuntu 24.04 server AMI in your stack region. The example ID is a placeholder. The following command resolves an AMI to pin. Changing the pin later replaces the workstation, so back up its files and review the plan before changing it.
+Never place tokens, API keys, or Tailscale auth keys in repository files, Terraform variables, or cloud-init. Authenticate interactively after boot:
 
-```sh
-aws ssm get-parameter --region us-east-1 --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id --query Parameter.Value --output text
-```
-
-[Canonical AMI discovery](https://ubuntu.com/aws/docs/aws-how-to/instances/find-ubuntu-images/)
-
-Terraform defaults to local state. Protect state and plan files with OS permissions. For a shared deployment, configure an existing encrypted and versioned S3 backend with use_lockfile before applying. Manage that bucket separately from this stack. [Terraform S3 backend](https://developer.hashicorp.com/terraform/language/backend/s3)
-
-## 2. Plan and deploy
-
-```sh
-aws sts get-caller-identity
-terraform init -input=false -lockfile=readonly
-terraform validate
-terraform plan -out=workstation.tfplan
-terraform show workstation.tfplan
-terraform apply workstation.tfplan
-terraform output -raw ssm_command
-```
-
-Confirm the SNS subscription from the email AWS sends. Check the budget in Billing and the EC2 alarms in CloudWatch. After Systems Manager registers the instance, run the printed ssm_command and check bootstrap.
-
-```bash
-sudo cloud-init status --wait --long
-test -f /var/lib/agentic-dev-infra/host-ready
-sudo systemctl is-active tailscaled agentic-imds
-sudo snap services amazon-ssm-agent
-```
-
-## 3. Enroll Tailscale
-
-In your tailnet's access policy, add the host tag and restrict SSH to the authorized identity and local account. Replace the sample identity, merge these entries into your policy, and narrow any existing wildcard rules that also apply to this host. Tailscale allow rules are additive.
-
+### Tailscale (from Session Manager as root)
+Add the host tag and SSH rule to your tailnet policy first. Use the `tcp:22`-only grant below for SSH-only hosts; if you later enable optional private `tailscale serve` HTTPS access for `gentle-shell-server`, also include `"tcp:443"` in `grants` for the same authorized user and destination:
 ```json
 {
-  "tagOwners": {
-    "tag:agentic-dev": ["autogroup:admin"]
-  },
+  "tagOwners": { "tag:agentic-dev": ["autogroup:admin"] },
   "grants": [
-    {"src": ["dev@example.com"], "dst": ["tag:agentic-dev"], "ip": ["tcp:22"]}
+    { "src": ["dev@example.com"], "dst": ["tag:agentic-dev"], "ip": ["tcp:22"] }
   ],
-  "ssh": [
-    {"action": "check", "src": ["dev@example.com"], "dst": ["tag:agentic-dev"], "users": ["developer"]}
-  ]
+  "ssh": [{ "action": "check", "src": ["dev@example.com"], "dst": ["tag:agentic-dev"], "users": ["developer"] }]
 }
 ```
-
-From Session Manager, enroll the host as a tailnet admin. Visit the URL printed by tailscale up and approve the device if required.
-
+*(Optional grant when using private Tailscale Serve HTTPS for `gentle-shell-server`: change `"ip": ["tcp:22"]` to `["tcp:22", "tcp:443"]`.)*
 ```bash
 sudo tailscale up --ssh --advertise-tags=tag:agentic-dev --hostname=agentic-dev
 tailscale status
-tailscale ip -4
 ```
 
-Install Tailscale on desktop, iOS, or Android and join the same tailnet. Run the command below from a desktop. On mobile, enter the same host and username in an SSH-capable terminal app and complete the browser reauthentication prompt if shown. Use the Tailscale IPv4 if the client cannot resolve the MagicDNS name. [Tailscale clients](https://tailscale.com/docs/install), [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh), [Grants syntax](https://tailscale.com/docs/reference/syntax/grants)
-
-```sh
+### Install Developer Tooling (via Tailscale SSH as `developer`)
+```bash
 ssh developer@agentic-dev
+agentic-ctl install user
+# Reconnect (or export PATH="$HOME/.local/bin:$PATH") then verify:
+agentic-ctl health all
 ```
 
-## 4. Install and authenticate the development tools
-
-Run the installer as developer. The script verifies the pinned Node archive, installs Pi, Gentle Shell, and Codex, runs Gentle Shell setup for Engram, and configures rootless Docker. The installer removes the optional pi-web-access companion to reduce dependencies. Git and tmux are already installed by cloud-init. Reconnect to refresh PATH after setup, then run the smoke checks. To persist the Gentle AI telemetry opt-out after setup, use /gentle:telemetry disable in Gentle Shell.
-
+### GitHub CLI (`gh`) and Git
 ```bash
-agentic-install-tools
+gh auth login --git-protocol https --web
+gh auth status
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
 ```
 
-Reconnect and run the checks below.
-
-```bash
-git --version
-pi --version
-gentle-shell --version
-engram version
-codex --version
-docker info --format '{{json .SecurityOptions}}'
-docker run --rm hello-world
-```
-
-Enable device-code login in your ChatGPT security settings or have your workspace admin enable it. Run the commands below as developer and finish sign-in using the printed URL and one-time code.
-
+### Codex CLI (ChatGPT Subscription — No Paid API Key Required)
+Enable device-code login in your ChatGPT security settings (or workspace admin settings), then sign in:
 ```bash
 codex login --device-auth
 codex login status
 ```
+Inside Gentle Shell, run `/login` for Pi and choose your OpenAI Codex subscription provider.
 
-Inside Gentle Shell, run /login for Pi and choose the OpenAI Codex account provider. If the browser cannot reach the remote callback, paste the final redirect URL or the displayed code back into Pi when prompted. Use HTTPS and interactive authentication for Git. Keep authentication tokens and Tailscale enrollment material out of repository files, user data, and Terraform inputs. [Codex authentication](https://developers.openai.com/codex/auth), [Pi login on remote hosts](https://docs.pi.dev/latest/subscriptions), [Gentle Shell 5.3.0](https://github.com/Gentleman-Programming/gentle-shell/tree/v5.3.0)
+### CodeRabbit CLI
+`coderabbit auth login` completes OAuth through a localhost callback listener on the EC2 host. Because a browser on your local desktop cannot reach EC2's `127.0.0.1` callback directly over a plain SSH session, forward the localhost callback port printed by `coderabbit auth login` over Tailscale SSH (for example `ssh -L <port>:127.0.0.1:<port> developer@agentic-dev`) or open a second SSH tunnel once the CLI prints its callback URL, then complete browser sign-in. Never paste or store tokens in shell history, scripts, or environment files:
+```bash
+coderabbit auth login --no-browser
+coderabbit auth status --agent
+```
+Credentials remain in CodeRabbit's user credential store under `/home/developer` and persist across EC2 restarts and binary upgrades.
 
-Installation references include [Ubuntu SSM Agent](https://docs.aws.amazon.com/systems-manager/latest/userguide/agent-install-ubuntu-64-snap.html), [Docker Engine for Ubuntu](https://docs.docker.com/engine/install/ubuntu/), [Rootless Docker](https://docs.docker.com/engine/security/rootless/), [Tailscale packages for Ubuntu](https://pkgs.tailscale.com/stable/#ubuntu-noble), [Node 22.24.0](https://nodejs.org/en/download/archive/v22.24.0), and [Codex CLI](https://github.com/openai/codex#quickstart).
+## 3. Desktop and Mobile Remote Access
 
-## 5. Operate the workstation
+### Baseline (All Orchestrators): Tailscale SSH + `tmux`
+Install Tailscale on desktop, iOS, or Android, join the same tailnet, and connect over SSH:
+```sh
+ssh developer@agentic-dev
+tmux new-session -A -s work
+```
+Reattach from any device using the same `tmux` session.
 
-Use tmux so the same session can be reattached from desktop and mobile. Run /gentle:doctor in Gentle Shell to review tool and memory setup.
+### Optional Headless `gentle-shell-server` (GPUI Desktop & Mobile PWA)
+No graphical desktop environment is needed on EC2:
+1. Enable the server flag (`enable_gentle_shell_server = true` in Terraform before launch, or set `ENABLE_GENTLE_SHELL_SERVER=true` in `~/.config/agentic/components.override.env`), then install and configure as `developer`:
+   ```bash
+   agentic-ctl orchestrator install
+   agentic-ctl orchestrator configure
+   gentle-shell-server install --tailnet --web
+   systemctl --user daemon-reload
+   systemctl --user enable --now gentle-shell-server.service
+   gentle-shell-server status
+   ```
+2. Expose the local web UI **privately** over your tailnet (never `tailscale funnel`) from an administrative Session Manager shell (avoiding `tailscale set --operator=developer` so agent processes cannot modify tailnet exposure):
+   ```bash
+   # Inspect the generated web prefix path from gentle-shell-server phone-url as developer, then as root:
+   sudo tailscale serve --bg http://127.0.0.1:47472/<secret-prefix>
+   sudo tailscale serve status
+   ```
+   Enable MagicDNS and HTTPS certificates in your Tailscale admin console so mobile browsers reach the PWA over private HTTPS.
+
+## 4. Daily Development Workflow and Concurrent Agent Sessions
+
+Keep repositories in `~/workspace/repos` and isolate concurrent agent tasks with Git worktrees under `~/workspace/worktrees` so parallel agents never clobber each other's working tree:
 
 ```bash
-tmux new-session -A -s work
-mkdir -p ~/projects
-cd ~/projects
-gentle-shell
+cd ~/workspace/repos
+git clone https://github.com/org/project.git
+cd project
+
+# Create isolated worktrees for two concurrent agent sessions:
+git worktree add ~/workspace/worktrees/project-feat-a -b feat/a
+git worktree add ~/workspace/worktrees/project-fix-b -b fix/b
+
+# Run separate tmux windows/sessions per worktree:
+tmux new-window -n feat-a -c ~/workspace/worktrees/project-feat-a 'gentle-shell'
+tmux new-window -n fix-b  -c ~/workspace/worktrees/project-fix-b  'gentle-shell'
 ```
 
-Test a manual EC2 stop/start and confirm the tailnet device identity, project files, and Docker remain available. Set schedule.enabled to true once ready, review a new plan, and apply it. Check the next triggers in EventBridge Scheduler and InvocationAttemptCount and InvocationDroppedCount in CloudWatch. Save work before the scheduled stop. To keep a job running outside scheduled hours, disable scheduling through Terraform before the next stop. [Scheduler cron and time zones](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html)
+## 5. CodeRabbit CLI and Skills Workflow
 
-## Update scripts on an existing instance
+- **OS-level CLI:** Installed under `/usr/local/lib/coderabbit` and symlinked at `/usr/local/bin/coderabbit` and `/usr/local/bin/cr`, accessible across all orchestrators.
+- **Shared Skills:** `coderabbitai/skills` is pinned to `CODERABBIT_SKILLS_REF` (`v1.2.2`) in `~/.local/share/agentic/skills/coderabbitai`.
+- **Gentle Shell discovery:** `agentic-ctl orchestrator configure` symlinks discovered `SKILL.md` directories into `~/.gentle-shell/agent/skills/` (standalone mode) or `~/.pi/agent/skills/` (linked mode, `GENTLE_SHELL_MODE=linked`).
+- **Agent-readable reviews (bounded cycles):**
+  ```bash
+  # Check uncommitted changes in agent-readable NDJSON format:
+  coderabbit review --agent --uncommitted
+  ```
+  Follow bounded implementation → review → fix cycles (e.g., max 2–3 passes per change), address critical/major findings first, stop once verified, and **require human approval + GitHub branch protection before merging pull requests**. Do not run unbounded autonomous review loops to avoid unexpected paid usage.
+- **Shutdown safety:** Active `coderabbit review` processes are detected at both the adapter and host guard layers and prevent automatic shutdown and software updates.
 
-Terraform uses the embedded cloud-init scripts on first launch and leaves the existing instance's user data alone during later script-only changes. For an in-place tool update, connect through Session Manager. Copy the reviewed contents of modules/workstation/scripts/install-tools.sh into a temporary file on the host, run bash -n on that file, then use sudo install -o root -g root -m 0755 to install it as /usr/local/bin/agentic-install-tools. Re-run agentic-install-tools as developer. To adopt a changed first-boot host configuration, back up the workspace and review an explicit replacement plan using terraform plan -replace=module.workstation.aws_instance.this.
-## Recovery and teardown
+## 6. Version Management, Independent Updates, and Rollback
 
-- If Session Manager is unavailable, inspect EC2 status and system logs, the instance profile, and outbound HTTPS routing.
-- If cloud-init failed, read /var/log/cloud-init-output.log through Session Manager. After fixing the cause, rerun sudo agentic-bootstrap-host us-east-1 using the stack region.
-- If systemctl --user cannot connect from Tailscale SSH, set XDG_RUNTIME_DIR to /run/user/$(id -u) and DBUS_SESSION_BUS_ADDRESS to unix:path=$XDG_RUNTIME_DIR/bus. Verify that linger is enabled for developer through Session Manager.
-- Before replacement or teardown, push repositories and back up local artifacts and Engram data. Review terraform plan -destroy before using terraform destroy. The root volume is deleted with the instance. Remove the retired device from the tailnet and review any separately retained snapshots and state.
+Defaults live in `/usr/local/lib/agentic/versions.env` (see [scripts/versions.env](../scripts/versions.env)). Override pins per host in `/etc/agentic/versions.env` or per user in `~/.config/agentic/versions.override.env`:
+
+```bash
+cat >~/.config/agentic/versions.override.env <<'EOF'
+PI_VERSION=1.2.0
+GENTLE_SHELL_VERSION=5.3.0
+CODEX_VERSION=0.177.3
+CODERABBIT_SKILLS_REF=v1.2.2
+EOF
+```
+
+### Independent Component Operations
+Updates automatically refuse to run if active agent workloads or CodeRabbit reviews are detected (no automatic updates run on EC2 startup):
+
+```bash
+# Update a single user component cleanly:
+agentic-ctl update pi
+agentic-ctl update codex
+agentic-ctl update engram
+agentic-ctl update coderabbit-skills
+
+# Update OS-level components via Session Manager:
+sudo agentic-ctl update coderabbit-cli
+sudo agentic-ctl update gh
+
+# Disable a component (for example CodeRabbit Skills) without affecting other tools:
+printf 'ENABLE_CODERABBIT_SKILLS=false\n' >>~/.config/agentic/components.override.env
+agentic-ctl remove coderabbit-skills
+
+# Inspect health and version history:
+agentic-ctl health all
+agentic-ctl history pi
+```
+
+### Controlled Rollback Strategy
+Every install/update records its version in `~/.local/share/agentic/history/<component>.history`. Versioned binaries (Node, Engram, `gentle-shell-server`) retain prior directories for instant symlink switch-back, and npm/Git components reinstall the prior pinned version while preserving repositories, credentials, configurations, sessions, and Engram memory:
+
+```bash
+# Roll back to the immediately preceding recorded version:
+agentic-ctl rollback pi
+agentic-ctl rollback coderabbit-skills
+
+# Or roll back to an explicit pinned version:
+agentic-ctl rollback node 22.24.0
+sudo agentic-ctl rollback coderabbit-cli 0.9.9
+```
+
+## 7. Scheduling, Activity-Aware Shutdown, and Manual Overrides
+
+- **Startup:** AWS EventBridge Scheduler calls `ec2:StartInstances` at `start_time` (`09:00` `America/Guayaquil`, Mon–Sun by default). Updating `schedule_enabled`, `start_time`, `schedule_timezone`, or `schedule_days` in Terraform updates only EventBridge Scheduler without recreating EC2.
+- **Activity-aware shutdown:** The host `agentic-shutdown-guard.timer` checks every `shutdown_retry_minutes` (default `5`) starting at `stop_time` (`00:00`) until all workloads have been idle for `shutdown_idle_minutes` (default `10`) consecutive minutes, cancels pending retries once `start_time` begins, and fails closed on missing, stale, malformed, or incomplete activity telemetry.
+- **Why automatic shutdown is disabled by default:** Gentle Shell currently lacks complete RPC/subagent/approval status APIs and task admission control (`drain`). Accordingly, `graceful_shutdown_enabled` defaults to `false`, and `shutdown-guard.sh` refuses automatic poweroff whenever the active adapter reports `safe_for_auto_shutdown != true`.
+
+### In-Place Schedule Changes & Overrides (No EC2 Recreation)
+```bash
+# Inspect current policy and dry-run the shutdown guard:
+sudo agentic-schedule status
+sudo agentic-schedule dry-run --ignore-window
+
+# Change host shutdown window or retry/idle thresholds in place:
+sudo agentic-schedule configure --start 08:30 --stop 23:30 --days MON,TUE,WED,THU,FRI --retry-minutes 5 --idle-minutes 15
+
+# Temporarily postpone automatic shutdown (e.g., 120 minutes or indefinite):
+sudo agentic-schedule hold 120
+sudo agentic-schedule clear-hold
+
+# Disable/enable graceful shutdown timer:
+sudo agentic-schedule disable
+sudo agentic-schedule enable
+
+# Explicit manual operator shutdown override (cleanly stops orchestrator & stops EC2):
+sudo agentic-schedule shutdown-now --reason "finished work early"
+
+# Manual EC2 start/stop from your local workstation via AWS CLI:
+aws ec2 start-instances --region us-east-1 --instance-ids "$(terraform output -raw instance_id)"
+aws ec2 stop-instances  --region us-east-1 --instance-ids "$(terraform output -raw instance_id)"
+```
+Check shutdown decision logs anytime at `/var/log/agentic-shutdown.log` and `journalctl -t agentic-shutdown-guard`.
+
+## 8. Backup, Recovery, and Updating Host Scripts
+
+- **Backup:** Push Git branches regularly. Back up `/home/developer/.engram/`, `/home/developer/.gentle-shell/`, and `/home/developer/.config/agentic/` via encrypted EBS snapshots or encrypted off-host archives (treat backups containing home directories and credentials as sensitive).
+- **In-place script sync & upgrading an existing host (no EC2 recreation):** Because `aws_instance.this` ignores `user_data_base64` changes after first boot, when upgrading an existing stack that previously used EventBridge cloud-side `StopInstances`, first copy updated scripts from `scripts/` into `/usr/local/lib/agentic/` as `root` via Session Manager, run `bash -n`, ensure `0755` (`0644` for `versions.env`), install the three entrypoints (`sudo ln -sfn /usr/local/lib/agentic/agentic-ctl /usr/local/bin/agentic-ctl`, `sudo ln -sfn /usr/local/lib/agentic/scheduling/schedule-ctl.sh /usr/local/bin/agentic-schedule`, `sudo ln -sfn /usr/local/lib/agentic/scheduling/shutdown-guard.sh /usr/local/bin/agentic-shutdown-guard`), seed `/etc/agentic/{schedule,orchestrator,components}.env`, and run `sudo agentic-schedule apply` **before** applying the Terraform change that removes the legacy EventBridge stop schedule. Note that `modules/operations/schedule.tf` includes a `moved` block migrating `aws_scheduler_schedule.workstation["start"]` to `aws_scheduler_schedule.start[0]` in place.
+- **Recovery:** If cloud-init failed on first boot, inspect `/var/log/cloud-init-output.log` from Session Manager and re-run `sudo /usr/local/bin/agentic-bootstrap-host <region>`.
+
+## 9. Runtime EC2 Verification Checklist
+
+Static checks and unit tests do **not** prove live cloud or upstream integration. After deploying an EC2 instance, verify:
+1. SSM Session Manager login succeeds; inbound SSH over public IP fails (zero ingress).
+2. Non-root IMDS access (`curl -s --max-time 2 http://169.254.169.254/latest/meta-data/` as `developer`) is rejected.
+3. Tailscale enrollment succeeds; `ssh developer@agentic-dev` works from desktop and mobile.
+4. `agentic-ctl install user` and `agentic-ctl health all` pass; `docker run --rm hello-world` works under rootless context.
+5. `codex login --device-auth` authenticates with your ChatGPT subscription (`codex login status`).
+6. `coderabbit auth login` and `coderabbit auth status --agent` return `authenticated: true`.
+7. Inside an actual **Gentle Shell session**, verify `coderabbit --version` is accessible and CodeRabbit skills are discovered (for example via `/skill:code-review` or skill listing in both standalone and linked configurations).
+8. If `ENABLE_GENTLE_SHELL_SERVER=true`, verify `gentle-shell-server status` and private Tailscale Serve HTTPS access from desktop/mobile.
+9. Perform a manual EC2 stop/start cycle and verify `~/workspace/repos`, `~/.engram`, credentials, Tailscale identity, and `agentic-orchestrator.service` auto-start survive intact.
+10. Verify EventBridge Scheduler triggers `StartInstances` at `start_time` with zero `InvocationDroppedCount` alarms.
+
+## 10. Troubleshooting
+
+- **`systemctl --user` fails over Tailscale SSH:** Export `XDG_RUNTIME_DIR="/run/user/$(id -u)"` and `DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"`, and confirm `loginctl show-user developer -p Linger` is `Linger=yes`.
+- **`gentle-shell-server` cannot find `gentle-shell` or `node`:** Re-run `agentic-ctl orchestrator configure` to recreate `~/.config/systemd/user/gentle-shell-server.service.d/path.conf` and reload user systemd.
+- **Updates refused with active workload error:** Finish running agent sessions/CodeRabbit reviews, inspect `agentic-ctl orchestrator activity`, or pass `--force` only when intentionally overriding.
+- **Shutdown guard keeps postponing:** Inspect `/var/log/agentic-shutdown.log` for the exact reason (such as `GRACEFUL_SHUTDOWN_ENABLED=false`, `adapter unsafe for auto-shutdown`, active session/review, stale status file, or active hold).

@@ -13,9 +13,19 @@ output "ssm_command" {
   value       = "aws ssm start-session --region ${var.aws_region} --target ${module.workstation.instance_id}"
 }
 
+output "orchestrator" {
+  description = "Configured initial orchestrator adapter."
+  value       = var.orchestrator
+}
+
 output "schedule_group" {
-  description = "EventBridge Scheduler group, when scheduling is enabled."
+  description = "EventBridge Scheduler group, when startup scheduling is enabled."
   value       = module.operations.schedule_group
+}
+
+output "start_schedule_expression" {
+  description = "EventBridge Scheduler cron expression for EC2 startup, when scheduling is enabled."
+  value       = module.operations.start_schedule_expression
 }
 
 output "budget_name" {

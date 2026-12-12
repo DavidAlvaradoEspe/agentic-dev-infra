@@ -10,13 +10,24 @@ variable "instance_arn" {
   type = string
 }
 
-variable "schedule" {
-  type = object({
-    enabled  = bool
-    timezone = string
-    start    = string
-    stop     = string
-  })
+variable "schedule_enabled" {
+  type = bool
+}
+
+variable "start_time" {
+  type = string
+}
+
+variable "stop_time" {
+  type = string
+}
+
+variable "schedule_timezone" {
+  type = string
+}
+
+variable "schedule_days" {
+  type = list(string)
 }
 
 variable "alert_email" {

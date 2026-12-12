@@ -1,4 +1,4 @@
-name: Terraform validation
+name: Infrastructure and script validation
 
 on:
   pull_request:
@@ -23,11 +23,20 @@ jobs:
         with:
           terraform_version: "1.17.3"
           terraform_wrapper: false
-      - run: terraform fmt -check -recursive
-      - run: terraform init -backend=false -input=false -lockfile=readonly
-      - run: terraform validate
-      - name: Check bootstrap script syntax
+      - name: Terraform format check
+        run: terraform fmt -check -recursive
+      - name: Terraform init (offline)
+        run: terraform init -backend=false -input=false -lockfile=readonly
+      - name: Terraform validate
+        run: terraform validate
+      - name: Terraform tests
+        run: terraform test
+      - name: Shell syntax and ShellCheck
         run: |
-          for script in modules/workstation/scripts/*.sh; do
-            bash -n "$script" || exit
+          mapfile -t scripts < <(find modules scripts tests/scripts -type f \( -name '*.sh' -o -name 'agentic-ctl' \) | sort)
+          for script in "${scripts[@]}"; do
+            bash -n "$script"
           done
+          shellcheck -x -S warning "${scripts[@]}"
+      - name: Run shell unit and behavioral tests
+        run: bash tests/scripts/run-tests.sh

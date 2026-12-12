@@ -67,7 +67,7 @@ resource "aws_cloudwatch_metric_alarm" "workstation" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "schedule_dropped" {
-  count = var.schedule.enabled ? 1 : 0
+  count = var.schedule_enabled ? 1 : 0
 
   alarm_name          = "${var.name}-schedule-dropped"
   namespace           = "AWS/Scheduler"

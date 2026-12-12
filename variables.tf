@@ -66,19 +66,119 @@ variable "credit_mode" {
   }
 }
 
-variable "schedule" {
-  description = "Optional weekday start/stop schedule. Expressions and IANA time zone are editable."
-  type = object({
-    enabled  = optional(bool, false)
-    timezone = optional(string, "America/Guayaquil")
-    start    = optional(string, "cron(0 8 ? * MON-FRI *)")
-    stop     = optional(string, "cron(0 18 ? * MON-FRI *)")
-  })
-  default = {}
+variable "orchestrator" {
+  description = "Selected agent orchestrator adapter name installed on the workstation."
+  type        = string
+  default     = "gentle-shell"
 
   validation {
-    condition     = can(regex("^cron\\([^()]+\\)$", var.schedule.start)) && can(regex("^cron\\([^()]+\\)$", var.schedule.stop)) && var.schedule.start != var.schedule.stop
-    error_message = "Use two different EventBridge cron(...) expressions."
+    condition     = can(regex("^[a-z][a-z0-9-]{0,31}$", var.orchestrator))
+    error_message = "Use 1–32 lowercase letters, digits, or hyphens, starting with a letter."
+  }
+}
+
+variable "enable_coderabbit_cli" {
+  description = "Enable OS-level CodeRabbit CLI installation and management."
+  type        = bool
+  default     = true
+}
+
+variable "enable_coderabbit_skills" {
+  description = "Enable official CodeRabbit Skills installation and orchestrator registration."
+  type        = bool
+  default     = true
+}
+
+variable "enable_gentle_shell_server" {
+  description = "Enable optional headless gentle-shell-server systemd user service (for GPUI desktop/mobile web access via Tailscale Serve)."
+  type        = bool
+  default     = false
+}
+
+variable "schedule_enabled" {
+  description = "Enable automatic EC2 startup via EventBridge Scheduler. Automatic shutdown is controlled separately by graceful_shutdown_enabled and adapter safety validation."
+  type        = bool
+  default     = true
+}
+
+variable "start_time" {
+  description = "Daily EC2 startup time in 24-hour HH:MM format in schedule_timezone."
+  type        = string
+  default     = "09:00"
+
+  validation {
+    condition     = can(regex("^([01][0-9]|2[0-3]):[0-5][0-9]$", var.start_time))
+    error_message = "Use 24-hour HH:MM format (00:00 through 23:59)."
+  }
+}
+
+variable "stop_time" {
+  description = "Daily activity-aware shutdown window start in 24-hour HH:MM format in schedule_timezone."
+  type        = string
+  default     = "00:00"
+
+  validation {
+    condition     = can(regex("^([01][0-9]|2[0-3]):[0-5][0-9]$", var.stop_time))
+    error_message = "Use 24-hour HH:MM format (00:00 through 23:59)."
+  }
+
+  validation {
+    condition     = !(var.schedule_enabled || var.graceful_shutdown_enabled) || var.stop_time != var.start_time
+    error_message = "start_time and stop_time must differ when scheduling or graceful shutdown is enabled."
+  }
+}
+
+variable "schedule_timezone" {
+  description = "IANA time zone for EventBridge Scheduler startup and the host shutdown timer."
+  type        = string
+  default     = "America/Guayaquil"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$", var.schedule_timezone))
+    error_message = "Provide a valid IANA time zone identifier such as America/Guayaquil or UTC."
+  }
+}
+
+variable "schedule_days" {
+  description = "Active days of the week for scheduling using uppercase 3-letter EventBridge abbreviations."
+  type        = list(string)
+  default     = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+
+  validation {
+    condition = (
+      length(var.schedule_days) > 0 &&
+      length(var.schedule_days) == length(distinct(var.schedule_days)) &&
+      alltrue([for d in var.schedule_days : contains(["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"], d)])
+    )
+    error_message = "Use a non-empty list of unique days from MON, TUE, WED, THU, FRI, SAT, SUN."
+  }
+}
+
+variable "graceful_shutdown_enabled" {
+  description = "Allow the host systemd shutdown guard to power off EC2 when idle. Kept false by default until the active orchestrator adapter passes full activity and task admission-control safety validation."
+  type        = bool
+  default     = false
+}
+
+variable "shutdown_retry_minutes" {
+  description = "Minutes between activity-aware shutdown guard checks during the shutdown window."
+  type        = number
+  default     = 5
+
+  validation {
+    condition     = var.shutdown_retry_minutes >= 1 && var.shutdown_retry_minutes <= 60 && floor(var.shutdown_retry_minutes) == var.shutdown_retry_minutes
+    error_message = "Use a whole number between 1 and 60 minutes."
+  }
+}
+
+variable "shutdown_idle_minutes" {
+  description = "Consecutive idle minutes required before the shutdown guard initiates a stop."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.shutdown_idle_minutes >= 1 && var.shutdown_idle_minutes <= 240 && floor(var.shutdown_idle_minutes) == var.shutdown_idle_minutes
+    error_message = "Use a whole number between 1 and 240 minutes."
   }
 }
 
