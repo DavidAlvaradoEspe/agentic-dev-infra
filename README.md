@@ -172,9 +172,40 @@ sudo agentic-schedule dry-run --ignore-window
 
 ### Daily Workflow (After One-Time Setup)
 
-- **From Desktop:** Open **Gentle Shell Desktop** (select `agentic-dev` under Workspaces) or run `ssh developer@agentic-dev`.
-- **From Phone:** Open your saved **Gentle Shell PWA** shortcut (with Tailscale ON) or connect over Tailscale SSH.
-- **Add or switch projects:** Clone repos into `~/workspace/repos/` (and create parallel Git worktrees in `~/workspace/worktrees/`), then start a new session pointing at that folder.
+- **From Desktop (no terminal needed):** Open **Gentle Shell Desktop**, select `agentic-dev` under Workspaces, and pick or create a session for any folder in `~/workspace/repos/`.
+- **From Phone (no terminal needed):** With **Tailscale ON**, open your saved **Gentle Shell PWA** shortcut. To clone a new repo from the phone PWA, ask any session to run `gh repo clone <owner>/<repo> ~/workspace/repos/<repo>`, then tap **+ New session** pointing at `/home/developer/workspace/repos/<repo>`.
+- **From Mobile SSH (Termius / Blink):** With **Tailscale ON**, add host `agentic-dev` (port `22`, user `developer`, leave password/key blank — Tailscale SSH authenticates automatically).
+- **Optional `clone` & `work` terminal helpers (add once to `~/.bashrc` as `developer`):**
+  ```bash
+  cat <<'EOF' >> ~/.bashrc
+  # >>> agentic-workspace-helpers >>>
+  clone() {
+    local repo="${1:?Usage: clone <repo-or-owner/repo>}" name owner
+    name="${repo##*/}"; name="${name%.git}"
+    if [[ "$repo" != */* ]]; then
+      owner="$(gh api user -q .login 2>/dev/null)" || { echo "Pass owner/repo or run gh auth login." >&2; return 1; }
+      repo="${owner}/${repo}"
+    fi
+    mkdir -p "$HOME/workspace/repos"
+    gh repo clone "$repo" "$HOME/workspace/repos/${name}"
+  }
+  work() {
+    local base="$HOME/workspace/repos" dir sess
+    if [[ -z "${1:-}" ]]; then ls -1 "$base" 2>/dev/null || echo "No repos in $base yet."; return 0; fi
+    dir="${base}/$1"
+    [[ -d "$dir" ]] || { echo "Repo $1 not found in $base." >&2; ls -1 "$base" >&2; return 1; }
+    sess="${1//[:.]/_}"
+    if [[ -n "${TMUX:-}" ]]; then cd "$dir" && gentle-shell
+    else tmux new-session -A -s "$sess" -c "$dir" "bash -ic \"gentle-shell; exec bash\""; fi
+  }
+  # <<< agentic-workspace-helpers <<<
+  EOF
+  source ~/.bashrc
+  ```
+  Usage from SSH / Termius:
+  - `clone my-repo` (or `clone org/my-repo`) → clones into `~/workspace/repos/my-repo`
+  - `work` → lists all cloned repos
+  - `work my-repo` → opens or re-attaches a persistent `tmux` session in `my-repo` and starts `gentle-shell`
 - **Need to stay up past stop time?** Run `sudo agentic-schedule hold 120` in Session Manager (or `sudo agentic-schedule shutdown-now` to stop early).
 
 > See [docs/deployment.md](docs/deployment.md) for Tailscale ACL policies, Git worktree concurrency, independent updates, rollback, backup/recovery, and troubleshooting.
