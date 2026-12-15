@@ -7,7 +7,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 printf 'Checking Bash syntax across all scripts...\n'
 while IFS= read -r script; do
   bash -n "$script"
-done < <(find "${REPO_ROOT}/modules" "${REPO_ROOT}/scripts" "${REPO_ROOT}/tests/scripts" -type f \( -name '*.sh' -o -name 'agentic-ctl' \) | sort)
+done < <(find "${REPO_ROOT}/modules" "${REPO_ROOT}/scripts" "${REPO_ROOT}/tests/scripts" -type f \( -name '*.sh' -o -name 'agentic-ctl' -o -name 'agentic-home' \) | sort)
 printf 'Syntax checks passed.\n\n'
 
 rc=0

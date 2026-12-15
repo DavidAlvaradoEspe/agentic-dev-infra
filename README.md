@@ -30,7 +30,7 @@ flowchart LR
 
 ## Features
 
-- **Orchestrator-Agnostic Lifecycle Contract:** Clean script-based adapter interface (`metadata`, `install`, `update`, `uninstall`, `configure`, `start`, `stop`, `health`, `activity`, `drain`, `resume`) keeping Terraform, Tailscale, shared tooling, repositories (`~/workspace/repos`), and the shutdown guard independent of Gentle Shell.
+- **Orchestrator-Agnostic Lifecycle Contract & `agentic-home` Phone Launcher:** Swappable adapters for **Gentle Shell**, **Antigravity CLI (`agy`)**, **Claude Code (`claude`)**, and **Codex CLI (`codex`)** behind a unified lifecycle contract, plus `agentic-home` — a phone-friendly numbered CLI launcher with GitHub repo discovery (`gh repo list`/`clone`), `tmux` session resume, and a guided **Setup, Install & Logins** wizard (account/subscription login or silent `0600` API key entry).
 - **Zero-Ingress Hardened AWS Infrastructure:** Single-subnet VPC with zero inbound Security Group rules, masked system OpenSSH, AWS Systems Manager Session Manager for root administration, Tailscale SSH (and optional private Tailscale Serve HTTPS) for daily desktop/mobile development, encrypted `gp3` storage, IMDSv2 (hop limit 1) + root-only IMDS iptables firewall, and rootless Docker.
 - **Independent Version-Pinned Tooling & Rollback:** Manages Git, GitHub CLI (`gh`), Docker (rootless), Tailscale, Node.js, Pi, Engram, Codex (ChatGPT subscription device-auth), CodeRabbit CLI (OS-level), and CodeRabbit Skills (shared store + orchestrator registration) as independently installable, updatable, removable, and rollback-capable components with SHA-256 checksum / signed APT verification.
 - **Fail-Closed Activity-Aware Shutdown Guard:** EventBridge Scheduler starts EC2 on schedule (`09:00 America/Guayaquil`, Mon–Sun), while a host `systemd` timer evaluates normalized orchestrator activity (`agentic.activity/v1`) and active `coderabbit`/`cr review` processes—requiring consecutive idle periods, enforcing task admission control (`drain`) against race conditions, cancelling retries at operating-window start, and failing closed whenever telemetry is missing, stale, malformed, or incomplete.
@@ -120,30 +120,23 @@ agentic-ctl health all
 
 All 12 components (`git`, `gh`, `docker-host`, `tailscale`, `coderabbit-cli`, `node`, `pi`, `engram`, `codex`, `docker-rootless`, `coderabbit-skills`, `orchestrator`) should report `OK`.
 
-### 4. One-Time Tool Authentication (as `developer`)
+### 4. One-Time Tool Authentication (Guided via `agentic-home`)
 
-All credentials live under `/home/developer` on encrypted EBS and survive restarts:
+Run `agentic-home` as `developer` and select **`4) Setup, install & logins`** — it shows the login status of every tool (`gh`, `coderabbit`, `codex`, `gentle-shell`, `antigravity`, `claude-code`), installs any missing CLI on demand, and lets you choose between **Account / Subscription login** (recommended, no paid API bills) or silent `chmod 0600` **API key** storage in `~/.config/agentic/secrets.env` (never in Git, Terraform, or shell history):
 
 ```bash
-# 1. GitHub CLI & Git identity
-gh auth login --git-protocol https --web
+agentic-home
+# Or check login status non-interactively:
+agentic-home status
+```
+
+Set your Git author identity once:
+```bash
 git config --global user.name "Your Name"
 git config --global user.email "you@example.com"
-
-# 2. OpenAI Codex CLI (ChatGPT subscription — no paid API key required)
-codex login --device-auth
-
-# 3. CodeRabbit CLI (paste the localhost callback URL back into the prompt when your browser redirects)
-coderabbit auth login --no-browser
-coderabbit auth status --agent
 ```
 
-For **Pi / Gentle Shell** OAuth login (which redirects to `http://localhost:1455/auth/callback`), reconnect once with port `1455` forwarded so your local browser completes the callback automatically:
-
-```sh
-ssh -L 1455:127.0.0.1:1455 developer@agentic-dev
-```
-Then run `gentle-shell`, type `/login`, choose your provider, and exit (`Ctrl+C`) once authenticated.
+*(Tip: for **Pi / Gentle Shell** ChatGPT OAuth login, connect once with `ssh -L 1455:127.0.0.1:1455 developer@agentic-dev` so your browser callback completes automatically.)*
 
 ### 5. Optional: Gentle Shell Desktop App & Phone PWA
 
@@ -174,7 +167,7 @@ sudo agentic-schedule dry-run --ignore-window
 
 - **From Desktop (no terminal needed):** Open **Gentle Shell Desktop**, select `agentic-dev` under Workspaces, and pick or create a session for any folder in `~/workspace/repos/`.
 - **From Phone (no terminal needed):** With **Tailscale ON**, open your saved **Gentle Shell PWA** shortcut. To clone a new repo from the phone PWA, ask any session to run `gh repo clone <owner>/<repo> ~/workspace/repos/<repo>`, then tap **+ New session** pointing at `/home/developer/workspace/repos/<repo>`.
-- **From Mobile SSH (Termius / Blink):** With **Tailscale ON**, add host `agentic-dev` (port `22`, user `developer`, leave password/key blank — Tailscale SSH authenticates automatically).
+- **From Mobile SSH (Termius / Blink — recommended for lightweight phones & tablets):** With **Tailscale ON**, add host `agentic-dev` (port `22`, user `developer`, leave password/key blank — Tailscale SSH authenticates automatically). Set the host's **Startup Snippet** to `agentic-home` so every connection opens directly into the numbered menu to pick/discover a GitHub repo and launch `gentle-shell`, `codex`, `agy`, or `claude` inside `tmux`.
 - **Optional `clone` & `work` terminal helpers (add once to `~/.bashrc` as `developer`):**
   ```bash
   cat <<'EOF' >> ~/.bashrc
@@ -223,7 +216,7 @@ terraform validate
 terraform test
 ```
 
-### 2. ShellCheck & Automated Behavioral Tests (86 tests)
+### 2. ShellCheck & Automated Behavioral Tests (122 tests)
 
 Runs on Linux/WSL/GitHub Actions Ubuntu 24.04 with mocked package managers and orchestrator adapters covering idempotency, version overrides, safe config parsing, active-workload update blocking, rollback, orchestrator switching, data preservation, and every fail-closed/race-condition path of the shutdown guard:
 
@@ -253,7 +246,7 @@ Static and mocked tests do not substitute for live cloud verification. After app
 - **Start-Only EventBridge Scheduler IAM:** EventBridge Scheduler only holds `ec2:StartInstances` on the single workstation ARN (`aws:SourceAccount` + `aws:SourceArn` trust-pinned). `ec2:StopInstances` is omitted so the cloud scheduler can never unconditionally kill an active agent workload.
 - **No Unprivileged `tailscale --operator=developer`:** Tailscale remains root-managed from Session Manager so a compromised agent process running as `developer` cannot alter tailnet Serve/Funnel exposure.
 - **Safe Key-Value Config Parsing (No `source` on User Overrides):** All `.env` configuration files are parsed with an allowlisted `KEY=VALUE` reader that never executes shell substitutions; root-executed scripts ignore unprivileged user overrides.
-- **Infrastructure Decoupled from Software Lifecycle:** `aws_instance.this` uses compressed `user_data_base64` (checked `<= 16,384` bytes via Terraform precondition) with `ignore_changes = [user_data_base64]`, ensuring software upgrades, version pins, schedule changes, and orchestrator switches happen cleanly in place without recreating EC2.
+- **Infrastructure Decoupled from Software Lifecycle:** `aws_instance.this` keeps `user_data_base64` minimal (~1.8 KB) and delivers the full SHA-256-verified script bundle (all components, `agentic-home`, and all 4 orchestrator adapters) via free Standard-tier AWS SSM Parameter Store chunks scoped strictly to this stack, with `ignore_changes = [user_data_base64]` so upgrades, version pins, schedule changes, and orchestrator switches happen in place without recreating EC2.
 - **Technically Enforced Controls vs. Advisory Instructions:** Network isolation, IMDS blocking, non-root execution, rootless Docker, checksum verification, and fail-closed guards are enforced technically; PR merge approval and bounded CodeRabbit review-fix cycles are explicitly distinguished as advisory unless backed by GitHub branch protection rules.
 
 ## Estimated Monthly AWS Costs (`us-east-1`, `t3a.large`, 50 GiB `gp3`)
@@ -277,7 +270,7 @@ Static and mocked tests do not substitute for live cloud verification. After app
 
 ```text
 .
-├── .github/workflows/terraform.yml   # CI: terraform fmt/validate/test, shellcheck, 86 bash tests
+├── .github/workflows/terraform.yml   # CI: terraform fmt/validate/test, shellcheck, 122 bash tests
 ├── main.tf                           # Root module wiring (network, workstation, operations)
 ├── variables.tf                      # Validated infra, scheduling, orchestrator, and tool variables
 ├── outputs.tf                        # Instance ID, SSM command, orchestrator, schedule, budget outputs
@@ -289,14 +282,15 @@ Static and mocked tests do not substitute for live cloud verification. After app
 │   └── workstation/                  # EC2 (stop behavior), encrypted gp3, SSM role, cloud-init bootstrap
 ├── scripts/
 │   ├── agentic-ctl                   # Unified lifecycle CLI (install, update, remove, rollback, health)
+│   ├── agentic-home                  # Phone-friendly interactive launcher, GitHub repo discovery & login wizard
 │   ├── versions.env                  # Central pinned versions, SHA-256 checksums, and enable flags
-│   ├── lib/common.sh                 # Safe env parser, locking, checksum verification, rollback history
+│   ├── lib/common.sh                 # Safe env/secret parser, locking, checksum verification, skill sync, rollback
 │   ├── components/                   # Independent scripts (git, gh, docker, tailscale, node, pi, engram, codex, coderabbit-*)
-│   ├── orchestrators/gentle-shell/   # Initial orchestrator adapter implementing the lifecycle contract
+│   ├── orchestrators/                # Swappable adapters (gentle-shell, antigravity, claude-code, codex)
 │   └── scheduling/                   # Activity-aware shutdown guard & host schedule/override controls
 ├── tests/
 │   ├── validation.tftest.hcl         # Terraform 1.10+ mock-provider plan & validation tests (9 tests)
-│   └── scripts/                      # Behavioral test suites (lifecycle, orchestrator, shutdown guard — 86 tests)
+│   └── scripts/                      # Behavioral test suites (lifecycle, orchestrators, home, shutdown guard — 122 tests)
 └── docs/
     ├── architecture.md               # Layered architecture, security boundaries, data layout, limitations
     ├── deployment.md                 # Deployment, auth flows, remote access, updates, rollback, troubleshooting

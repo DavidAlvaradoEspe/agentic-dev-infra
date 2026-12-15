@@ -173,6 +173,16 @@ run "workstation_module_stop_behavior_and_userdata_budget" {
     condition     = aws_instance.this.root_block_device[0].encrypted == true
     error_message = "EC2 root volume must be encrypted."
   }
+
+  assert {
+    condition     = length(aws_ssm_parameter.scripts) > 0 && alltrue([for p in values(aws_ssm_parameter.scripts) : p.tier == "Standard" && length(p.value) <= 4096])
+    error_message = "Bootstrap script chunks must use free Standard SSM parameters <= 4096 bytes each."
+  }
+
+  assert {
+    condition     = strcontains(aws_iam_role_policy.ssm.policy, "ssm:GetParametersByPath") && strcontains(aws_iam_role_policy.ssm.policy, "parameter/agentic-dev-infra/bootstrap")
+    error_message = "SSM bootstrap read permission must be scoped to this stack's bootstrap parameter path."
+  }
 }
 
 run "reject_invalid_start_time" {

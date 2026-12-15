@@ -205,3 +205,63 @@ list_component_history() {
   local f; f="$(history_file "$1")"
   if [[ -r "$f" ]]; then cat "$f"; else log_info "No history for '$1'."; fi
 }
+
+load_user_secrets() {
+  [[ "$(id -u)" -ne 0 || "${AGENTIC_SKIP_USER_CHECK:-0}" == "1" ]] || return 0
+  load_env_file "${AGENTIC_USER_CONFIG_DIR}/secrets.env" '^(OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY)$'
+}
+
+cleanup_skill_links() {
+  local dir="$1" e t
+  for e in "${dir}"/*; do
+    [[ -L "$e" ]] || continue
+    t="$(readlink "$e" || true)"
+    [[ "$t" == "${AGENTIC_USER_DATA_DIR}/skills/coderabbitai/"* ]] && rm -f "$e"
+  done
+  return 0
+}
+
+sync_coderabbit_skills() {
+  local dst="$1" s name linked=0
+  mkdir -p "$dst"; cleanup_skill_links "$dst"
+  is_enabled "ENABLE_CODERABBIT_SKILLS" || return 0
+  while IFS= read -r s; do
+    [[ -n "$s" ]] || continue
+    name="$(basename "$s")"
+    [[ -e "${dst}/${name}" && ! -L "${dst}/${name}" ]] && { log_warn "Skipping non-symlink skill '${name}'."; continue; }
+    ln -sfn "$s" "${dst}/${name}"
+    linked=$((linked + 1))
+  done < <("${AGENTIC_LIB_DIR}/components/coderabbit-skills.sh" list)
+  log_info "Registered ${linked} CodeRabbit skill(s) in ${dst}."
+}
+
+has_registered_skills() {
+  ! is_enabled "ENABLE_CODERABBIT_SKILLS" ||
+    [[ "$(find -L "$1" -maxdepth 2 -type f -name 'SKILL.md' 2>/dev/null | wc -l | tr -d '[:space:]')" -gt 0 ]]
+}
+
+emit_cli_activity_json() {
+  local name="$1" re="$2" now_ep now_iso act=0 rev=0 st="idle" out="" rc=0 reasons=()
+  now_ep="${AGENTIC_MOCK_NOW_EPOCH:-$(date -u +%s)}"
+  now_iso="$(date -u -d "@${now_ep}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ -n "${AGENTIC_MOCK_CLI_PROCS:-}" ]]; then
+    act="$AGENTIC_MOCK_CLI_PROCS"
+    [[ "$act" -gt 0 ]] && reasons+=("${name} active (${act})")
+  elif command -v pgrep >/dev/null 2>&1; then
+    out="$(pgrep -u "$AGENTIC_DEV_USER" -f "$re" 2>/dev/null)" || rc=$?
+    if [[ "$rc" -eq 0 && -n "$out" ]]; then
+      act="$(printf '%s\n' "$out" | wc -l | tr -d '[:space:]')"
+      reasons+=("${name} active (${act})")
+    elif [[ "$rc" -gt 1 ]]; then
+      st="unknown"; reasons+=("pgrep failed (${rc})")
+    fi
+  fi
+  if out="$(detect_active_coderabbit_reviews 2>/dev/null)"; then
+    rev="$out"; reasons+=("CodeRabbit reviews: ${rev}")
+  fi
+  [[ "$st" != "unknown" && $((act + rev)) -gt 0 ]] && st="active"
+  reasons+=("CLI process probe lacks drain admission control")
+  jq -n --arg n "$name" --arg ts "$now_iso" --arg st "$st" --argjson a "$act" --argjson r "$rev" \
+    --argjson rs "$(printf '%s\n' "${reasons[@]}" | jq -R . | jq -s .)" \
+    '{schema:"agentic.activity/v1",orchestrator:$n,timestamp:$ts,status:$st,active_sessions:$a,subagents:0,background_jobs:0,queued_tasks:0,pending_approvals:0,active_reviews:$r,activity_coverage:"partial",admission_control_supported:false,safe_for_auto_shutdown:false,reasons:$rs}'
+}

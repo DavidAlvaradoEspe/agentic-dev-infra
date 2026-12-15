@@ -1,4 +1,6 @@
 data "aws_region" "current" {}
+data "aws_caller_identity" "current" {}
+data "aws_partition" "current" {}
 
 data "aws_ami" "ubuntu" {
   owners = ["099720109477"]
@@ -41,17 +43,27 @@ resource "aws_iam_role_policy" "ssm" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect = "Allow"
-      Action = [
-        "ssm:UpdateInstanceInformation",
-        "ssmmessages:CreateControlChannel",
-        "ssmmessages:CreateDataChannel",
-        "ssmmessages:OpenControlChannel",
-        "ssmmessages:OpenDataChannel"
-      ]
-      Resource = "*"
-    }]
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "ssm:UpdateInstanceInformation",
+          "ssmmessages:CreateControlChannel",
+          "ssmmessages:CreateDataChannel",
+          "ssmmessages:OpenControlChannel",
+          "ssmmessages:OpenDataChannel"
+        ]
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = ["ssm:GetParametersByPath"]
+        Resource = [
+          "arn:${data.aws_partition.current.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.name}/bootstrap",
+          "arn:${data.aws_partition.current.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.name}/bootstrap/*"
+        ]
+      }
+    ]
   })
 }
 
@@ -62,9 +74,24 @@ resource "aws_iam_instance_profile" "ssm" {
 
 locals {
   scripts_root = "${path.module}/../../scripts"
-  script_files = sort([
-    for rel in fileset(local.scripts_root, "**") : rel
-    if !startswith(rel, "orchestrators/") || startswith(rel, "orchestrators/${var.orchestrator}/")
+  script_files = sort(fileset(local.scripts_root, "**"))
+
+  script_bundle_b64 = base64gzip(jsonencode({
+    for rel in local.script_files : rel => file("${local.scripts_root}/${rel}")
+  }))
+  script_bundle_sha256 = sha256(local.script_bundle_b64)
+  chunk_size           = 3900
+  chunk_count          = ceil(length(local.script_bundle_b64) / local.chunk_size)
+  script_chunks = {
+    for i in range(local.chunk_count) :
+    format("%02d", i) => substr(local.script_bundle_b64, i * local.chunk_size, local.chunk_size)
+  }
+
+  bootstrap_env = join("\n", [
+    "BOOTSTRAP_SSM_PATH=/${var.name}/bootstrap",
+    "BOOTSTRAP_BUNDLE_SHA256=${local.script_bundle_sha256}",
+    "BOOTSTRAP_CHUNK_COUNT=${local.chunk_count}",
+    ""
   ])
 
   schedule_env = join("\n", [
@@ -100,45 +127,54 @@ locals {
         homedir     = "/home/developer"
       }
     ]
-    write_files = concat(
-      [
-        {
-          path        = "/usr/local/bin/agentic-bootstrap-host"
-          permissions = "0755"
-          content     = file("${path.module}/scripts/bootstrap-host.sh")
-        },
-        {
-          path        = "/usr/local/bin/agentic-install-tools"
-          permissions = "0755"
-          content     = file("${path.module}/scripts/install-tools.sh")
-        },
-        {
-          path    = "/etc/agentic/schedule.env"
-          content = local.schedule_env
-        },
-        {
-          path    = "/etc/agentic/orchestrator.env"
-          content = local.orchestrator_env
-        },
-        {
-          path    = "/etc/agentic/components.env"
-          content = local.components_env
-        }
-      ],
-      [
-        for rel in local.script_files : {
-          path        = "/usr/local/lib/agentic/${rel}"
-          permissions = endswith(rel, ".env") ? "0644" : "0755"
-          content     = file("${local.scripts_root}/${rel}")
-        }
-      ]
-    )
+    write_files = [
+      {
+        path        = "/usr/local/bin/agentic-bootstrap-host"
+        permissions = "0755"
+        content     = file("${path.module}/scripts/bootstrap-host.sh")
+      },
+      {
+        path        = "/usr/local/bin/agentic-install-tools"
+        permissions = "0755"
+        content     = file("${path.module}/scripts/install-tools.sh")
+      },
+      {
+        path    = "/etc/agentic/bootstrap.env"
+        content = local.bootstrap_env
+      },
+      {
+        path    = "/etc/agentic/schedule.env"
+        content = local.schedule_env
+      },
+      {
+        path    = "/etc/agentic/orchestrator.env"
+        content = local.orchestrator_env
+      },
+      {
+        path    = "/etc/agentic/components.env"
+        content = local.components_env
+      }
+    ]
     runcmd = [["/usr/local/bin/agentic-bootstrap-host", data.aws_region.current.region]]
   }
 
   # Cloud-init natively decompresses gzipped user_data_base64 on Ubuntu.
   user_data_base64    = base64gzip("#cloud-config\n${yamlencode(local.cloud_config)}")
   user_data_raw_bytes = floor(length(replace(local.user_data_base64, "=", "")) * 3 / 4)
+}
+
+resource "aws_ssm_parameter" "scripts" {
+  for_each = local.script_chunks
+
+  name  = "/${var.name}/bootstrap/chunk-${each.key}"
+  type  = "String"
+  tier  = "Standard"
+  value = each.value
+
+  tags = {
+    Name    = "${var.name}-bootstrap-${each.key}"
+    Project = var.name
+  }
 }
 
 resource "aws_instance" "this" {
@@ -196,7 +232,7 @@ resource "aws_instance" "this" {
 
   tags        = { Name = var.name, Project = var.name }
   volume_tags = { Name = "${var.name}-root", Project = var.name, ManagedBy = "Terraform" }
-  depends_on  = [aws_iam_role_policy.ssm]
+  depends_on  = [aws_iam_role_policy.ssm, aws_ssm_parameter.scripts]
 }
 
 output "instance_id" {

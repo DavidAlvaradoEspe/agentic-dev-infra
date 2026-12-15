@@ -33,7 +33,7 @@ jobs:
         run: terraform test
       - name: Shell syntax and ShellCheck
         run: |
-          mapfile -t scripts < <(find modules scripts tests/scripts -type f \( -name '*.sh' -o -name 'agentic-ctl' \) | sort)
+          mapfile -t scripts < <(find modules scripts tests/scripts -type f \( -name '*.sh' -o -name 'agentic-ctl' -o -name 'agentic-home' \) | sort)
           for script in "${scripts[@]}"; do
             bash -n "$script"
           done

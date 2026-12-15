@@ -11,7 +11,31 @@ systemctl mask --now ssh.socket ssh.service
 chmod 0700 /home/developer
 
 apt-get -o DPkg::Lock::Timeout=120 update
-apt-get -o DPkg::Lock::Timeout=120 install -y ca-certificates curl dbus-user-session git iptables jq tmux uidmap unzip xz-utils
+apt-get -o DPkg::Lock::Timeout=120 install -y ca-certificates curl dbus-user-session git iptables jq python3 tmux uidmap unzip xz-utils
+
+if [[ -r /etc/agentic/bootstrap.env ]]; then
+  BOOTSTRAP_SSM_PATH="$(awk -F= '$1=="BOOTSTRAP_SSM_PATH"{print $2}' /etc/agentic/bootstrap.env)"
+  BOOTSTRAP_BUNDLE_SHA256="$(awk -F= '$1=="BOOTSTRAP_BUNDLE_SHA256"{print $2}' /etc/agentic/bootstrap.env)"
+  BOOTSTRAP_CHUNK_COUNT="$(awk -F= '$1=="BOOTSTRAP_CHUNK_COUNT"{print $2}' /etc/agentic/bootstrap.env)"
+  command -v aws >/dev/null 2>&1 || snap install aws-cli --channel=v2/stable --classic
+  aws_bin="$(command -v aws 2>/dev/null || echo /snap/bin/aws)"
+  bundle_b64="$("$aws_bin" ssm get-parameters-by-path --region "$region" --path "$BOOTSTRAP_SSM_PATH" --recursive --output json | jq -r --argjson n "$BOOTSTRAP_CHUNK_COUNT" 'if (.Parameters|length) != $n then error("chunk count mismatch") else (.Parameters | sort_by(.Name) | map(.Value) | join("")) end')"
+  actual_sha="$(printf '%s' "$bundle_b64" | sha256sum | awk '{print $1}')"
+  [[ "${actual_sha,,}" == "${BOOTSTRAP_BUNDLE_SHA256,,}" ]] || { echo "Bootstrap bundle SHA-256 mismatch" >&2; exit 1; }
+  printf '%s' "$bundle_b64" | python3 -c '
+import base64, gzip, json, os, pathlib, sys
+root = pathlib.Path("/usr/local/lib/agentic").resolve()
+files = json.loads(gzip.decompress(base64.b64decode(sys.stdin.read())).decode("utf-8"))
+for rel, content in files.items():
+    if os.path.isabs(rel) or ".." in pathlib.PurePosixPath(rel).parts:
+        raise ValueError(f"Unsafe path: {rel}")
+    dst = (root / rel).resolve()
+    dst.relative_to(root)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(content, encoding="utf-8")
+    os.chmod(dst, 0o644 if rel.endswith(".env") else 0o755)
+'
+fi
 
 cat >/etc/systemd/system/agentic-imds.service <<'EOF'
 [Unit]
@@ -29,7 +53,9 @@ printf '[Unit]\nRequires=agentic-imds.service\nAfter=agentic-imds.service\n' >/e
 systemctl daemon-reload
 systemctl enable --now agentic-imds.service
 
+find /usr/local/lib/agentic -type f ! -name '*.env' -exec chmod 0755 {} +
 ln -sfn /usr/local/lib/agentic/agentic-ctl /usr/local/bin/agentic-ctl
+ln -sfn /usr/local/lib/agentic/agentic-home /usr/local/bin/agentic-home
 ln -sfn /usr/local/lib/agentic/scheduling/schedule-ctl.sh /usr/local/bin/agentic-schedule
 ln -sfn /usr/local/lib/agentic/scheduling/shutdown-guard.sh /usr/local/bin/agentic-shutdown-guard
 

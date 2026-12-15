@@ -50,7 +50,16 @@ Each adapter MUST implement the following subcommands:
 - `status` MUST be `"idle"`, every integer counter MUST be `0`, `timestamp` MUST be fresh (`<= 30s`), AND both `safe_for_auto_shutdown` and `admission_control_supported` MUST be `true`.
 - Only set `safe_for_auto_shutdown: true` and `admission_control_supported: true` if your orchestrator authoritatively tracks top-level sessions, subagents, queued tasks, background jobs, and pending human approvals **and** implements real admission control in `drain`.
 
-## 2. Selecting and Switching Orchestrators
+## 2. Built-In Adapters & Switching Orchestrators
+
+| Adapter | CLI | CodeRabbit Skills Path | Account Login / API Key |
+| --- | --- | --- | --- |
+| `gentle-shell` *(default)* | `gentle-shell` (+ optional `gentle-shell-server`) | `~/.gentle-shell/agent/skills` or `~/.pi/agent/skills` | `/login` inside Gentle Shell |
+| `antigravity` | `agy` | `~/.gemini/skills` | `agy login --no-browser` (Google AI Pro/Free/Ultra) or `GEMINI_API_KEY` |
+| `claude-code` | `claude` | `~/.claude/skills` | `claude auth login` (Claude Pro/Max) or `ANTHROPIC_API_KEY` |
+| `codex` | `codex` | `~/.agents/skills` | `codex login --device-auth` (ChatGPT plan) or `OPENAI_API_KEY` |
+
+You can also install and run all four CLIs side-by-side and switch interactively from any phone or desktop terminal via `agentic-home`.
 
 ```bash
 # Show active orchestrator and list installed adapters:

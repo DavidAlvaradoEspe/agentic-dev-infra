@@ -33,33 +33,6 @@ cmd_install_or_update() {
   fi
 }
 
-cleanup_skill_links() {
-  local dir="$1" e t
-  for e in "${dir}"/*; do
-    [[ -L "$e" ]] || continue
-    t="$(readlink "$e" || true)"
-    if [[ "$t" == "${AGENTIC_USER_DATA_DIR}/skills/coderabbitai/"* ]]; then
-      rm -f "$e"
-    fi
-  done
-  return 0
-}
-
-register_skills() {
-  local dst s name linked=0
-  dst="$(active_agent_dir)/skills"; mkdir -p "$dst"
-  cleanup_skill_links "$dst"
-  is_enabled "ENABLE_CODERABBIT_SKILLS" || return 0
-  while IFS= read -r s; do
-    [[ -n "$s" ]] || continue
-    name="$(basename "$s")"
-    [[ -e "${dst}/${name}" && ! -L "${dst}/${name}" ]] && { log_warn "Skipping non-symlink skill '${name}'."; continue; }
-    ln -sfn "$s" "${dst}/${name}"
-    linked=$((linked + 1))
-  done < <("${AGENTIC_LIB_DIR}/components/coderabbit-skills.sh" list)
-  log_info "Registered ${linked} CodeRabbit skill(s) in ${dst}."
-}
-
 cmd_configure() {
   require_user "$AGENTIC_DEV_USER"
   export GENTLE_AI_TELEMETRY=0
@@ -68,7 +41,7 @@ cmd_configure() {
     else gentle-shell setup; fi
     gentle-shell remove npm:pi-web-access >/dev/null 2>&1 || true
   fi
-  register_skills
+  sync_coderabbit_skills "$(active_agent_dir)/skills"
   if is_enabled "ENABLE_GENTLE_SHELL_SERVER" && command -v gentle-shell-server >/dev/null 2>&1; then
     local d="${HOME}/.config/systemd/user/gentle-shell-server.service.d"
     mkdir -p "$d"
@@ -104,9 +77,7 @@ cmd_stop() {
 
 cmd_health() {
   command -v gentle-shell >/dev/null 2>&1 && gentle-shell --version >/dev/null 2>&1 || return 1
-  if is_enabled "ENABLE_CODERABBIT_SKILLS"; then
-    [[ "$(find -L "$(active_agent_dir)/skills" -maxdepth 2 -type f -name 'SKILL.md' 2>/dev/null | wc -l | tr -d '[:space:]')" -gt 0 ]] || return 1
-  fi
+  has_registered_skills "$(active_agent_dir)/skills" || return 1
   if is_enabled "ENABLE_GENTLE_SHELL_SERVER"; then
     command -v gentle-shell-server >/dev/null 2>&1 && gentle-shell-server status >/dev/null 2>&1 || return 1
   fi
