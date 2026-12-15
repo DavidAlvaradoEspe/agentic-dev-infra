@@ -10,7 +10,9 @@ load_agentic_config
 
 REPOS_DIR="${AGENTIC_WORKSPACE_DIR}/repos"
 SECRETS_FILE="${AGENTIC_USER_CONFIG_DIR}/secrets.env"
+AGY_SETTINGS_FILE="${HOME}/.gemini/antigravity-cli/settings.json"
 PICKED=""
+LAST_SECRET=""
 
 tool_bin() {
   case "$1" in
@@ -57,6 +59,27 @@ save_secret() {
   log_info "Saved ${key} (0600)."
 }
 
+set_agy_provider() {
+  local mode="$1" dir tmp
+  dir="$(dirname "$AGY_SETTINGS_FILE")"
+  mkdir -p "$dir"; chmod 0700 "$dir"
+  tmp="$(mktemp "${dir}/.settings.XXXXXX")"; chmod 0600 "$tmp"
+  if [[ "$mode" == "gemini" ]]; then
+    if [[ -r "$AGY_SETTINGS_FILE" ]] && jq -e 'type == "object"' "$AGY_SETTINGS_FILE" >/dev/null 2>&1; then
+      jq '. + {modelProvider: "gemini"}' "$AGY_SETTINGS_FILE" >"$tmp"
+    else
+      jq -n '{modelProvider: "gemini"}' >"$tmp"
+    fi
+  else
+    if [[ -r "$AGY_SETTINGS_FILE" ]] && jq -e 'type == "object"' "$AGY_SETTINGS_FILE" >/dev/null 2>&1; then
+      jq 'del(.modelProvider)' "$AGY_SETTINGS_FILE" >"$tmp"
+    else
+      rm -f "$tmp"; return 0
+    fi
+  fi
+  mv -f "$tmp" "$AGY_SETTINGS_FILE"; chmod 0600 "$AGY_SETTINGS_FILE"
+}
+
 auth_status() {
   load_user_secrets
   case "$1" in
@@ -80,26 +103,33 @@ ensure_tool() {
   [[ "$bin" == "bash" ]] && return 0
   command -v "$bin" >/dev/null 2>&1 && return 0
   printf '%s (%s) not installed. Install now? [y/N]: ' "$name" "$bin"
-  read -r ans || true
+  read -r ans || return 1
   [[ "${ans,,}" == "y" || "${ans,,}" == "yes" ]] || return 1
-  adapter="$(tool_adapter "$name")"
+  adapter="$(tool_adapter "$name")" || return 1
   if [[ -x "${AGENTIC_LIB_DIR}/orchestrators/${adapter}/adapter.sh" ]]; then
-    "${AGENTIC_LIB_DIR}/orchestrators/${adapter}/adapter.sh" install
-    "${AGENTIC_LIB_DIR}/orchestrators/${adapter}/adapter.sh" configure
+    "${AGENTIC_LIB_DIR}/orchestrators/${adapter}/adapter.sh" install || return 1
+    "${AGENTIC_LIB_DIR}/orchestrators/${adapter}/adapter.sh" configure || return 1
   elif [[ "$adapter" == "codex" ]]; then
-    "${AGENTIC_LIB_DIR}/components/codex.sh" install; sync_coderabbit_skills "${HOME}/.agents/skills"
+    "${AGENTIC_LIB_DIR}/components/codex.sh" install || return 1
+    sync_coderabbit_skills "${HOME}/.agents/skills" || return 1
   elif [[ "$adapter" == "antigravity" ]]; then
-    local st; st="$(mktemp -d "${TMPDIR:-/tmp}/agy.XXXXXX")"; trap 'rm -rf -- "${st:-}"' RETURN
-    download_file "${AGENTIC_AGY_INSTALL_URL:-https://antigravity.google/cli/install.sh}" "${st}/i.sh"
-    bash "${st}/i.sh"; sync_coderabbit_skills "${HOME}/.gemini/skills"
+    local st; st="$(mktemp -d "${TMPDIR:-/tmp}/agy.XXXXXX")" || return 1
+    trap 'rm -rf -- "${st:-}"' RETURN
+    download_file "${AGENTIC_AGY_INSTALL_URL:-https://antigravity.google/cli/install.sh}" "${st}/i.sh" || return 1
+    bash "${st}/i.sh" || return 1
+    sync_coderabbit_skills "${HOME}/.gemini/skills" || return 1
   elif [[ "$adapter" == "claude-code" ]]; then
-    local st; st="$(mktemp -d "${TMPDIR:-/tmp}/cl.XXXXXX")"; trap 'rm -rf -- "${st:-}"' RETURN
-    download_file "${AGENTIC_CLAUDE_INSTALL_URL:-https://claude.ai/install.sh}" "${st}/i.sh"
-    bash "${st}/i.sh"; sync_coderabbit_skills "${HOME}/.claude/skills"
-  else log_err "Adapter '${adapter}' missing."; return 1; fi
+    local st; st="$(mktemp -d "${TMPDIR:-/tmp}/cl.XXXXXX")" || return 1
+    trap 'rm -rf -- "${st:-}"' RETURN
+    download_file "${AGENTIC_CLAUDE_INSTALL_URL:-https://claude.ai/install.sh}" "${st}/i.sh" || return 1
+    bash "${st}/i.sh" || return 1
+    sync_coderabbit_skills "${HOME}/.claude/skills" || return 1
+  else
+    log_err "Adapter '${adapter}' missing."; return 1
+  fi
+  command -v "$bin" >/dev/null 2>&1 || { log_err "${bin} missing after install."; return 1; }
 }
 
-LAST_SECRET=""
 prompt_key() {
   local k="$1" v=""
   LAST_SECRET=""
@@ -120,8 +150,12 @@ login_tool() {
     antigravity | agy)
       ensure_tool antigravity || return 1
       printf '1) Google/Pro login (no-browser)  2) GEMINI_API_KEY  [1]: '; read -r m || true
-      if [[ "${m:-1}" == "2" ]]; then prompt_key GEMINI_API_KEY || true
-      else agy login --no-browser; fi ;;
+      if [[ "${m:-1}" == "2" ]]; then
+        if prompt_key GEMINI_API_KEY; then set_agy_provider gemini; fi
+      else
+        set_agy_provider account
+        agy login --no-browser
+      fi ;;
     claude-code | claude)
       ensure_tool claude-code || return 1
       printf '1) Claude Pro/Max login  2) ANTHROPIC_API_KEY  [1]: '; read -r m || true
@@ -137,6 +171,35 @@ login_tool() {
 
 list_repos() { mkdir -p "$REPOS_DIR"; find "$REPOS_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort; }
 
+normalize_gh_slug() {
+  local s="${1%.git}"
+  s="${s#https://github.com/}"; s="${s#http://github.com/}"; s="${s#ssh://git@github.com/}"; s="${s#git@github.com:}"
+  printf '%s\n' "${s,,}"
+}
+
+repo_checkout_dir() {
+  local slug="$1" norm base owner cand url
+  norm="$(normalize_gh_slug "$slug")"
+  base="${norm##*/}"
+  owner="${norm%%/*}"; owner="${owner//[^a-z0-9._-]/_}"
+  for cand in "${REPOS_DIR}/${base}" "${REPOS_DIR}/${owner}--${base}"; do
+    [[ -d "$cand" ]] || continue
+    if url="$(git -C "$cand" remote get-url origin 2>/dev/null)" &&
+       [[ "$(normalize_gh_slug "$url")" == "$norm" ]]; then
+      printf '%s\n' "$(basename "$cand")"
+      return 0
+    fi
+  done
+  return 1
+}
+
+session_name_for() {
+  local repo="$1" bin="$2" dir="$3" clean hash
+  clean="${repo//[^A-Za-z0-9_-]/_}"
+  hash="$(printf '%s' "${dir}|${bin}" | sha256sum | cut -c1-8)"
+  printf '%s_%s_%s\n' "$clean" "$bin" "$hash"
+}
+
 exec_tool() { local b; b="$(tool_bin "$1")" || { log_err "Unknown '$1'."; exit 1; }; load_user_secrets; exec "$b"; }
 
 launch_in_repo() {
@@ -145,7 +208,7 @@ launch_in_repo() {
   [[ -d "$dir" ]] || { log_err "Repo '${repo}' missing."; return 1; }
   bin="$(tool_bin "$tool")" || return 1
   ensure_tool "$tool" || return 1
-  sess="${repo//[:.]/_}_${bin}"
+  sess="$(session_name_for "$repo" "$bin" "$dir")"
   if [[ -n "${TMUX:-}" ]] || ! command -v tmux >/dev/null 2>&1; then cd "$dir" && exec_tool "$tool"
   else tmux new-session -A -s "$sess" -c "$dir" "AGENTIC_LIB_DIR='${AGENTIC_LIB_DIR}' '${AGENTIC_LIB_DIR}/agentic-home' exec '${tool}'; exec bash"; fi
 }
@@ -162,19 +225,35 @@ pick_tool() {
 discover_clone() {
   command -v gh >/dev/null 2>&1 || { log_err "gh required."; return 1; }
   gh auth status >/dev/null 2>&1 || { login_tool gh || return 1; }
-  local repos=() labels=() r n sel=""
+  local repos=() labels=() r sel="" dest="" owner="" base=""
   mapfile -t repos < <(gh repo list --limit 25 --json nameWithOwner --jq '.[].nameWithOwner' 2>/dev/null || true)
   for r in "${repos[@]}"; do
-    n="${r##*/}"; [[ -d "${REPOS_DIR}/${n}" ]] && labels+=("${r} [cloned]") || labels+=("$r")
+    if repo_checkout_dir "$r" >/dev/null 2>&1; then labels+=("${r} [cloned]")
+    else labels+=("$r"); fi
   done
   labels+=("+ Enter owner/repo manually")
   pick_item "Discover GitHub repos" 1 "${labels[@]}" || return 0
   if [[ "$PICKED" -lt "${#repos[@]}" ]]; then sel="${repos[$PICKED]}"
   else printf 'owner/repo: '; read -r sel || return 0; fi
   [[ -n "$sel" ]] || return 0
-  n="${sel##*/}"; n="${n%.git}"; mkdir -p "$REPOS_DIR"
-  [[ -d "${REPOS_DIR}/${n}" ]] || gh repo clone "$sel" "${REPOS_DIR}/${n}"
-  pick_tool "$n"
+  mkdir -p "$REPOS_DIR"
+  if dest="$(repo_checkout_dir "$sel" 2>/dev/null)"; then
+    pick_tool "$dest"
+    return 0
+  fi
+  base="${sel##*/}"; base="${base%.git}"
+  dest="$base"
+  if [[ -e "${REPOS_DIR}/${dest}" ]]; then
+    local norm; norm="$(normalize_gh_slug "$sel")"
+    if [[ "$norm" == */* ]]; then
+      owner="${norm%%/*}"; owner="${owner//[^a-z0-9._-]/_}"
+      dest="${owner}--${base}"
+    else
+      dest="${base}_$(printf '%s' "$sel" | sha256sum | cut -c1-6)"
+    fi
+  fi
+  gh repo clone "$sel" "${REPOS_DIR}/${dest}" || return 1
+  pick_tool "$dest"
 }
 
 menu_repos() {
@@ -225,6 +304,7 @@ case "${1:-}" in
   login) login_tool "${2:?Tool required}" ;;
   launch) launch_in_repo "${2:?Repo required}" "${3:-$ORCHESTRATOR}" ;;
   exec) exec_tool "${2:?Tool required}" ;;
+  session-name) session_name_for "${2:?Repo required}" "$(tool_bin "${3:?Tool required}")" "${REPOS_DIR}/${2}" ;;
   set-secret) IFS= read -r _val; save_secret "${2:?Key required}" "$_val" ;;
   -h | --help) printf 'Usage: agentic-home [status|repos|discover|login <tool>|launch <repo> <tool>|exec <tool>]\n' ;;
   *) log_err "Unknown '${1}'."; exit 1 ;;

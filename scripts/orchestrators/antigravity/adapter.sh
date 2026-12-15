@@ -11,12 +11,31 @@ INSTALL_URL="${AGENTIC_AGY_INSTALL_URL:-https://antigravity.google/cli/install.s
 
 cmd_install() {
   require_user "$AGENTIC_DEV_USER"; require_x86_64
-  local staging ver
+  local target="${AGENTIC_TARGET_VERSION:-}" base="${AGENTIC_USER_DATA_DIR}/antigravity" staging ver
+  mkdir -p "$AGENTIC_USER_BIN_DIR" "$base"
+  if [[ -n "$target" ]]; then
+    if [[ ! "$target" =~ ^[A-Za-z0-9._+-]+$ || "$target" == *".."* ]]; then
+      log_err "Invalid AGENTIC_TARGET_VERSION '${target}'."; return 1
+    fi
+    if [[ -x "${base}/${target}/agy" ]]; then
+      ln -sfn "${base}/${target}/agy" "${AGENTIC_USER_BIN_DIR}/agy"
+      record_component_version "antigravity" "$target"
+      log_info "Antigravity CLI (${target}) restored from local cache."
+      return 0
+    fi
+    log_err "Antigravity installer does not support downloading arbitrary version '${target}' and no cached copy exists at ${base}/${target}/agy."
+    return 1
+  fi
   staging="$(mktemp -d "${TMPDIR:-/tmp}/agy-install.XXXXXX")"
   trap 'rm -rf -- "${staging:-}"' RETURN
+  mkdir -p "${staging}/bin"
   download_file "$INSTALL_URL" "${staging}/install.sh"
-  bash "${staging}/install.sh"
-  ver="$(agy --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || echo installed)"
+  bash "${staging}/install.sh" --dir "${staging}/bin"
+  [[ -x "${staging}/bin/agy" ]] || { log_err "Antigravity binary missing after install."; return 1; }
+  ver="$("${staging}/bin/agy" --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?' | head -n 1 || echo installed)"
+  mkdir -p "${base}/${ver}"
+  install -m 0755 "${staging}/bin/agy" "${base}/${ver}/agy"
+  ln -sfn "${base}/${ver}/agy" "${AGENTIC_USER_BIN_DIR}/agy"
   record_component_version "antigravity" "$ver"
   log_info "Antigravity CLI (${ver}) ready. Sign in: agy login --no-browser"
 }

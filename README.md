@@ -216,7 +216,7 @@ terraform validate
 terraform test
 ```
 
-### 2. ShellCheck & Automated Behavioral Tests (122 tests)
+### 2. ShellCheck & Automated Behavioral Tests (134 tests)
 
 Runs on Linux/WSL/GitHub Actions Ubuntu 24.04 with mocked package managers and orchestrator adapters covering idempotency, version overrides, safe config parsing, active-workload update blocking, rollback, orchestrator switching, data preservation, and every fail-closed/race-condition path of the shutdown guard:
 
@@ -270,7 +270,7 @@ Static and mocked tests do not substitute for live cloud verification. After app
 
 ```text
 .
-├── .github/workflows/terraform.yml   # CI: terraform fmt/validate/test, shellcheck, 122 bash tests
+├── .github/workflows/terraform.yml   # CI: terraform fmt/validate/test, shellcheck, 134 bash tests
 ├── main.tf                           # Root module wiring (network, workstation, operations)
 ├── variables.tf                      # Validated infra, scheduling, orchestrator, and tool variables
 ├── outputs.tf                        # Instance ID, SSM command, orchestrator, schedule, budget outputs
@@ -290,7 +290,7 @@ Static and mocked tests do not substitute for live cloud verification. After app
 │   └── scheduling/                   # Activity-aware shutdown guard & host schedule/override controls
 ├── tests/
 │   ├── validation.tftest.hcl         # Terraform 1.10+ mock-provider plan & validation tests (9 tests)
-│   └── scripts/                      # Behavioral test suites (lifecycle, orchestrators, home, shutdown guard — 122 tests)
+│   └── scripts/                      # Behavioral test suites (lifecycle, orchestrators, home, shutdown guard — 134 tests)
 └── docs/
     ├── architecture.md               # Layered architecture, security boundaries, data layout, limitations
     ├── deployment.md                 # Deployment, auth flows, remote access, updates, rollback, troubleshooting

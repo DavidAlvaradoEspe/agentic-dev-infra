@@ -180,8 +180,20 @@ run "workstation_module_stop_behavior_and_userdata_budget" {
   }
 
   assert {
-    condition     = strcontains(aws_iam_role_policy.ssm.policy, "ssm:GetParametersByPath") && strcontains(aws_iam_role_policy.ssm.policy, "parameter/agentic-dev-infra/bootstrap")
-    error_message = "SSM bootstrap read permission must be scoped to this stack's bootstrap parameter path."
+    condition = alltrue([
+      for stmt in jsondecode(aws_iam_role_policy.ssm.policy).Statement : (
+        alltrue([
+          for r in flatten([stmt.Resource]) :
+          r == "arn:aws:ssm:us-east-1:123456789012:parameter/agentic-dev-infra/bootstrap" ||
+          r == "arn:aws:ssm:us-east-1:123456789012:parameter/agentic-dev-infra/bootstrap/*"
+        ])
+      )
+      if stmt.Effect == "Allow" && contains(flatten([stmt.Action]), "ssm:GetParametersByPath")
+      ]) && anytrue([
+      for stmt in jsondecode(aws_iam_role_policy.ssm.policy).Statement :
+      stmt.Effect == "Allow" && contains(flatten([stmt.Action]), "ssm:GetParametersByPath")
+    ])
+    error_message = "SSM bootstrap read permission must be scoped strictly to this stack's bootstrap parameter path (never '*')."
   }
 }
 

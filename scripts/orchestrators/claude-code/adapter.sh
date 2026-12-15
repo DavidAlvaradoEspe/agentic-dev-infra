@@ -11,12 +11,23 @@ INSTALL_URL="${AGENTIC_CLAUDE_INSTALL_URL:-https://claude.ai/install.sh}"
 
 cmd_install() {
   require_user "$AGENTIC_DEV_USER"; require_x86_64
-  local staging ver
+  local target="${AGENTIC_TARGET_VERSION:-}" staging ver
+  if [[ -n "$target" && ! "$target" =~ ^(stable|latest|[0-9]+\.[0-9]+\.[0-9]+(-[^[:space:]]+)?)$ ]]; then
+    log_err "Invalid AGENTIC_TARGET_VERSION '${target}'."; return 1
+  fi
   staging="$(mktemp -d "${TMPDIR:-/tmp}/claude-install.XXXXXX")"
   trap 'rm -rf -- "${staging:-}"' RETURN
   download_file "$INSTALL_URL" "${staging}/install.sh"
-  bash "${staging}/install.sh"
-  ver="$(claude --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || echo installed)"
+  if [[ -n "$target" ]]; then
+    bash "${staging}/install.sh" "$target"
+  else
+    bash "${staging}/install.sh"
+  fi
+  ver="$(claude --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?' | head -n 1 || echo installed)"
+  if [[ -n "$target" && "$target" != "stable" && "$target" != "latest" && "$ver" != "$target" ]]; then
+    log_err "Expected Claude Code '${target}', got '${ver}'."
+    return 1
+  fi
   record_component_version "claude-code" "$ver"
   log_info "Claude Code (${ver}) ready. Sign in: claude auth login"
 }
